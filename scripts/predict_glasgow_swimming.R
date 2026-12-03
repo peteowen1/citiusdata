@@ -33,6 +33,9 @@ g <- glasgow_swimming(OUT)
 g <- g[!is.na(event_id)]
 sw <- setDT(readRDS(file.path(OUT, "swimming_history.rds")))
 cal <- readRDS(file.path(OUT, "calibration_swimming.rds"))
+if (Sys.getenv("CITIUS_V7_PEAKING", "1") == "1") {
+  cal <- apply_v7_calibration_defaults(cal, sport = "swimming")
+}
 CUT <- min(g$date, na.rm = TRUE)
 cli::cli_alert_info("Glasgow swimming: {nrow(g)} swim{?s}, {uniqueN(g$event_id)} event{?s}, cut {format(CUT)}.")
 
@@ -113,6 +116,10 @@ cli::cli_alert_info(
 # discounted as though they were a week old.
 AS_OF <- max(g$date, na.rm = TRUE)
 ability <- estimate_ability(hist, as_of = AS_OF, half_life = HALF_LIFE, calibration = cal)
+if (Sys.getenv("CITIUS_V7_PEAKING", "1") == "1") {
+  ability <- apply_peaking_velocity(ability, hist, as_of = AS_OF + 1L,
+                                    window_days = 60L, lookback_days = 365L, beta = 0.50)
+}
 
 # --- predict each final ------------------------------------------------------
 fin <- g[grepl("final", round, ignore.case = TRUE) & !grepl("semi", round, ignore.case = TRUE)]
