@@ -31,7 +31,8 @@ clean <- flag_implausible(history)
 # Key on the column the per-competition filter uses, so each of those filters is
 # a binary search rather than a scan of every row.
 if ("comp_start" %in% names(clean)) data.table::setkey(clean, comp_start)
-calibration <- calibrate(clean, min_races = 10L)
+calibration <- calibrate(clean, min_races = 10L, centre = "auto", max_iter = 2000L)
+calibration <- apply_v7_calibration_defaults(calibration, sport = "swimming")
 # Swimming uses 180 days, NOT the 730 tuned for athletics. Validated on 895
 # races: 180 beats 730 on every measure (gold skill 0.253 vs 0.234, mean
 # reliability gap 0.035 vs 0.046, 70% vs 67% of races beating baseline).
