@@ -77,9 +77,9 @@ say <- function(...) cat(sprintf("[%s] ", format(Sys.time(), "%H:%M:%S")), sprin
 
 cal <- readRDS(file.path(OUT, CAL))
 aging_curve <- if (AGING) deployed_aging(OUT) else NULL
-cols <- c("athlete_id", "event_id", "date", "perf", "mark", "age", "round", "tier",
-          "meet_tier", "competition_id", "race_key", "wind", "momentum", "indoor",
-          "venue_country")
+cols <- c("athlete_id", "event_id", "date", "perf", "mark", "age", "round",
+          "meet_tier", "competition_id", "race_key", "race_code", "alt_m",
+          "wind", "momentum", "indoor", "venue_country")
 store <- file.path(OUT, "athletics_corpus_store")
 have <- intersect(cols, names(arrow::open_dataset(store)))
 x <- as.data.table(read_results_store(store, events = EVS, from = FROM - 365 * 12, to = TO,
