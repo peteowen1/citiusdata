@@ -856,6 +856,56 @@ ratings <- merge(ratings, citius_events()[, .(event_id, sport, discipline, sex, 
 ratings[, c("pred_mark", "mark_unit") := predicted_mark(ability, orientation)]
 ratings[, orientation := NULL]
 
+# --- birth date and nation (citiusdata#61) ------------------------------------
+# The blog's ratings table wants an age and a flag. Both are REFERENCE facts about
+# the athlete, joined on athlete_id, and both stay NA where we do not hold them --
+# a blank cell is honest, a guessed one is not. The blog derives age from
+# birth_date and the `as_of` column, so no age is stored here to go stale.
+#
+# birth_date: the corpus carries `age` on each race row, computed upstream as
+# (race date - birthdate) / 365.25. Inverting that per athlete recovers the
+# birthdate (measured 2026-12-10 on the published corpus: 245,328 of 245,692
+# athletes with 2+ aged rows agree to within 2 days). The median across rows
+# absorbs the odd bad row; ages outside 10-60 are dropped as implausible. Where
+# the corpus has no aged row, fall back to athlete_meta.parquet's birthdate.
+#
+# nation: athlete_meta.parquet `country` (World Athletics' own code, e.g. SUI,
+# GER). The corpus carries no nation at all (its venue_country is where the meet
+# was HELD). Swimming athletes are not in athlete_meta, so they stay NA here.
+.bd <- if ("age" %in% names(clean_all)) {
+  clean_all[!is.na(age) & age >= 10 & age <= 60 & !is.na(date),
+            .(birth_date = as.Date(round(stats::median(as.numeric(date) - age * 365.25)),
+                                   origin = "1970-01-01")),
+            by = .(athlete_id = as.character(athlete_id))]
+} else {
+  cli::cli_alert_warning("{.file {CITIUS_RATINGS_SOURCE}} has no {.field age}; birth_date comes from athlete_meta only.")
+  data.table(athlete_id = character(), birth_date = as.Date(character()))
+}
+.am <- tryCatch({
+  .mf <- file.path(OUT, "athlete_meta.parquet")
+  if (!file.exists(.mf)) stop("not found: ", .mf)
+  unique(setDT(read_parquet(.mf, col_select = c("athlete_id", "country", "birthdate")))[
+    , .(athlete_id = as.character(athlete_id), nation = as.character(country),
+        meta_birth_date = as.Date(birthdate))], by = "athlete_id")
+}, error = function(e) {
+  cli::cli_alert_warning("athlete_meta.parquet unavailable ({conditionMessage(e)}); nation will be empty and birth_date comes from the corpus only.")
+  data.table(athlete_id = character(), nation = character(), meta_birth_date = as.Date(character()))
+})
+ratings[.bd, birth_date := i.birth_date, on = "athlete_id"]
+ratings[.am, `:=`(nation = i.nation, .meta_bd = i.meta_birth_date), on = "athlete_id"]
+ratings[is.na(birth_date) & !is.na(.meta_bd), birth_date := .meta_bd]
+ratings[, .meta_bd := NULL]
+ratings[!nzchar(nation), nation := NA_character_]
+# Coverage is logged, not enforced: thin coverage is the known state of this data
+# (citius#10), and a hard floor here would freeze the whole ratings page over two
+# optional columns. Swimming rows are broken out because they cannot have a nation.
+cli::cli_alert_info(paste0(
+  "Birth date on {round(100 * mean(!is.na(ratings$birth_date)), 1)}% and nation on ",
+  "{round(100 * mean(!is.na(ratings$nation)), 1)}% of rating rows (athletics only: ",
+  "{round(100 * mean(!is.na(ratings[sport != 'Swimming', birth_date])), 1)}% / ",
+  "{round(100 * mean(!is.na(ratings[sport != 'Swimming', nation])), 1)}%)."))
+rm(.bd, .am)
+
 # --- latest race / SB / PB, to sit next to the predicted mark (blog#586) ------
 # A predicted mark alone gives a reader nothing to judge it against. These three
 # are what they'd compare it to anyway, so publish them rather than make them
@@ -954,7 +1004,9 @@ RATING_COLS <- c("athlete_id", "athlete_name", "event_id", "sport", "discipline"
                  # medal forecast (citius#5): NA outside each event's simulated final
                  "p_gold", "p_medal", "medal_final_size",
                  # page order for the thin-record events (DEPLOYED$page_rank); = ability elsewhere
-                 "page_score", "page_sd")
+                 "page_score", "page_sd",
+                 # athlete reference (citiusdata#61): NA where athlete_meta / the corpus has none
+                 "birth_date", "nation")
 for (nm in setdiff(RATING_COLS, names(ratings))) ratings[, (nm) := NA]
 ratings <- ratings[, ..RATING_COLS]
 ratings[, `:=`(as_of = AS_OF, generated_at = NOW)]
