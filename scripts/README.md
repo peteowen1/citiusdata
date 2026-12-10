@@ -20,7 +20,7 @@ grep -L "_deployed" scripts/predict_*.R scripts/score_*.R scripts/export_*.R
 
 ## Layout
 
-`diagnostics/` holds the 150 one-off `check_*.R`/`score_*.R` (the diagnostic
+`diagnostics/` holds the 254 one-off `check_*.R`/`score_*.R` (the diagnostic
 kind, not the 3 shipping `score_*.R` below)/`probe_*.R` investigation
 scripts — moved there 2026-09-02 purely for browsability (341 top-level `.R`
 files was unmanageable). Every one of them resolves `citiusdata/data` via
@@ -54,7 +54,7 @@ level of `scripts/`.
 ## Measurement harness
 
 `backtest_athletics.R` (the arm runner; config via `CITIUS_BT_*` env vars),
-`score_arm.R` (six metrics, three populations, aborts on vintage mismatch),
+`diagnostics/score_arm.R` (six metrics, three populations, aborts on vintage mismatch),
 `quick_compare.R`, `model_scoreboard.R`, `diagnose_marks.R`,
 `diagnose_backtest.R`, `evaluate_prereg.R`, `audit_evidence.R`,
 `audit_history.R`, `audit_coverage.R`, `audit_feed_coverage.R`,
@@ -67,8 +67,9 @@ routinely, not just after an incident), `validate_*.R`,
 ## Experiment arms (one-off; NOT the deployed model; keep for provenance)
 
 Every `build_calibration_*.R` builds one named arm's calibration — the arm
-verdicts live in `MODEL-LOG.md` and `docs/reference/refuted-hypotheses.md`, not
-here. `make_season_arm_calibrations.R`, `refit_scale.R`, `refit_stale_effects.R`,
+verdicts live in the verse-level `docs/reference/refuted-hypotheses.md` and
+`docs/research-experiments-log.md` (under `../../`, the verse root), and the
+frozen `docs/backlog/MODEL-LOG-frozen-2026-08-14.md`, not here. `make_season_arm_calibrations.R`, `refit_scale.R`, `refit_stale_effects.R`,
 `fit_half_life_*.R`, `evaluate_half_life_mae.R`, `measure_course_offset.R`,
 `extract_corpus_findings.R`, `test_xgb_residual_v2.R`, and the `*.ps1` queue
 runners (`overnight_*`, `queue_*`, `resume_run`, `grind_season_ab`,
@@ -218,7 +219,7 @@ if the DB is unavailable, stale, or a table is missing — same discipline
   `audit_anchors.R`).
 - **Data pipeline + Measurement harness**: 16 scripts migrated —
   `build_competition_catalogue.R`, `build_crosswalk.R`, `rebaseline_chain.R`,
-  `resolve_birmingham_athletes.R`, `score_arm.R`, `quick_compare.R`,
+  `resolve_birmingham_athletes.R`, `diagnostics/score_arm.R`, `quick_compare.R`,
   `model_scoreboard.R`, `diagnose_marks.R`, `evaluate_prereg.R`,
   `audit_coverage.R`, `validate_world_records.R`, `harvest_athlete_histories.R`,
   `harvest_gap.R`, `harvest_missing_majors.R`, `harvest_partial_races.R`,
