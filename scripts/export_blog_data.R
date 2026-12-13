@@ -630,10 +630,15 @@ ratings <- deployed_ability(clean_all, as_of = AS_OF, calibration = calibration)
 ratings[, athlete_id := as.character(athlete_id)]
 ratings <- ratings[!is.na(last_date) & as.numeric(AS_OF - last_date) <= RATING_ACTIVE_DAYS]
 
-# Project ability to each athlete's age at AS_OF (matching deployed_field()).
-# Uses latest observed (age, date) per athlete across clean_all so aging advances
-# smoothly through inactivity and post-40 linear decline applies consistently.
+# Project ability to AS_OF using M6_Hybrid_OU_Age (Two-Way FE smooth concave
+# aging curve + OU inactivity reversion toward replacement level; parameters in
+# DEPLOYED$aging_projection). Uses latest observed (age, date) per athlete across
+# clean_all so aging advances smoothly through inactivity and post-40 decline
+# applies consistently, while athletes without recorded age still receive OU
+# inactivity reversion with age_shift = 0.
 aging <- deployed_aging(OUT)
+proj_cfg <- DEPLOYED$aging_projection
+ratings[, age_now := NA_real_]
 if ("age" %in% names(clean_all)) {
   age_src <- clean_all[!is.na(age) & is.finite(age) & !is.na(date),
                        .(athlete_id = as.character(athlete_id),
@@ -644,16 +649,21 @@ if ("age" %in% names(clean_all)) {
     age_last <- age_src[!duplicated(athlete_id),
                         .(athlete_id, age_now = age + as.numeric(AS_OF - date) / 365.25)]
     ratings[age_last, age_now := i.age_now, on = "athlete_id"]
-    ok_age <- ratings[!is.na(age_now) & !is.na(age_ref)]
-    if (nrow(ok_age)) {
-      proj <- suppressWarnings(project_ability(ok_age, aging))
-      ratings[proj, `:=`(ability = i.ability, age_shift = i.age_shift),
-              on = c("athlete_id", "event_id")]
-      cli::cli_alert_info(
-        "aging: projected {nrow(proj)} of {nrow(ratings)} rating rows to AS_OF ({as.character(AS_OF)}).")
-    }
   }
 }
+ratings <- suppressWarnings(project_ability(
+  ratings, aging,
+  method = if (!is.null(proj_cfg$method)) proj_cfg$method else "hybrid_ou_age",
+  as_of = AS_OF,
+  alpha_age = proj_cfg$alpha_age,
+  ou_tau = proj_cfg$ou_tau,
+  ou_grace = proj_cfg$ou_grace,
+  ou_mu_repl_z = proj_cfg$ou_mu_repl_z
+))
+n_aged <- ratings[is.finite(age_shift) & age_shift != 0, .N]
+n_ou <- if ("ou_shift" %in% names(ratings)) ratings[is.finite(ou_shift) & ou_shift != 0, .N] else 0L
+cli::cli_alert_info(
+  "aging (M6_Hybrid_OU_Age): age-projected {n_aged} and OU-reverted {n_ou} of {nrow(ratings)} rating rows to AS_OF ({as.character(AS_OF)}).")
 
 # --- page rank for the thin-record events (DEPLOYED$page_rank, Pete 2026-11-10) ---
 # page_score = ability - k * sqrt(sd_fit^2 + sd_avail^2). `ability` (the version E
@@ -1024,7 +1034,7 @@ artefacts <- list(
   "events.parquet"             = events)
 
 for (nm in names(artefacts)) {
-  write_parquet(artefacts[[nm]], file.path(BLOG, nm))
+  write_parquet(artefacts[[nm]], file.path(BLOG, nm), compression = "snappy")
   cli::cli_alert_success("{nm}: {nrow(artefacts[[nm]])} row{?s}")
 }
 write_json(card, file.path(BLOG, "cg2026-scorecard.json"), auto_unbox = TRUE,
