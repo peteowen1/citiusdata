@@ -176,8 +176,20 @@ DEPLOYED <- list(
   # 2026-09-20 stamp.
   calibration = "calibration_corpus_wac_coast_0904_full2_altitude_banded_noroad_refit1031_ss080.rds",
 
-  # AGING -- the blended curve, adopted 2026-07-29.
+  # AGING -- Two-Way FE (calendar-year period-shock controlled) smooth concave
+  # difference curve (fixes 2017-2023 super-shoe bias in road running).
   aging = "aging.rds",
+  # M6_Hybrid_OU_Age projection (OOS-validated across 1.64M 2024-2026 holdout
+  # marks; hyperparameters tuned strictly on <= 2023): additive age delta
+  # alpha_age * (mu(age_now) - mu(age_ref)) + OU reversion toward
+  # prior_mu + ou_mu_repl_z * sigma_between over inactivity gap.
+  aging_projection = list(
+    method = "hybrid_ou_age",
+    alpha_age = 0.7226,
+    ou_tau = 40.4694,
+    ou_grace = 0.0057,
+    ou_mu_repl_z = -0.3118
+  ),
 
   # HALF-LIFE. 365 selected by A/B on out-of-sample ranking skill over 5,872
   # races, not by fit_half_life() (which optimises next-result MAE and returns
@@ -1177,7 +1189,8 @@ deployed_debias <- function(ab, offsets = deployed_debias_offsets()) {
 #'   moment it was evaluated -- surviving only on R's lazy defaults, which is a
 #'   trap rather than a design.
 deployed_field <- function(entrants, aging = NULL, ages = NULL,
-                           venue_alt_m = NULL, calibration = NULL) {
+                           venue_alt_m = NULL, calibration = NULL,
+                           as_of = NULL) {
   if (!is.null(venue_alt_m) && is.null(calibration)) {
     cli::cli_abort(c(
       "x" = "{.arg venue_alt_m} was supplied without a {.arg calibration}.",
@@ -1196,12 +1209,32 @@ deployed_field <- function(entrants, aging = NULL, ages = NULL,
     ages <- data.table::data.table(athlete_id = names(ages),
                                    age_now = as.numeric(ages))
   }
+  proj_cfg <- DEPLOYED$aging_projection
   if (!is.null(aging) && !is.null(ages) && nrow(data.table::as.data.table(ages))) {
     entrants[data.table::as.data.table(ages), on = "athlete_id", age_now := i.age_now]
-    ok <- entrants[!is.na(age_now) & !is.na(age_ref)]
-    if (nrow(ok)) {
-      proj <- suppressWarnings(project_ability(ok, aging))
+  }
+  if (!is.null(aging)) {
+    use_hybrid <- !is.null(as_of) && !is.null(proj_cfg) &&
+      identical(proj_cfg$method, "hybrid_ou_age") &&
+      "last_date" %in% names(entrants)
+    if (use_hybrid) {
+      proj <- suppressWarnings(project_ability(
+        entrants, aging,
+        method = "hybrid_ou_age",
+        as_of = as_of,
+        alpha_age = proj_cfg$alpha_age,
+        ou_tau = proj_cfg$ou_tau,
+        ou_grace = proj_cfg$ou_grace,
+        ou_mu_repl_z = proj_cfg$ou_mu_repl_z
+      ))
       entrants[proj, on = "athlete_id", ability := i.ability]
+    } else if (all(c("age_now", "age_ref") %in% names(entrants))) {
+      ok <- entrants[!is.na(age_now) & !is.na(age_ref)]
+      if (nrow(ok)) {
+        alpha <- if (!is.null(proj_cfg$alpha_age)) proj_cfg$alpha_age else 1
+        proj <- suppressWarnings(project_ability(ok, aging, alpha_age = alpha))
+        entrants[proj, on = "athlete_id", ability := i.ability]
+      }
     }
   }
 
