@@ -630,6 +630,31 @@ ratings <- deployed_ability(clean_all, as_of = AS_OF, calibration = calibration)
 ratings[, athlete_id := as.character(athlete_id)]
 ratings <- ratings[!is.na(last_date) & as.numeric(AS_OF - last_date) <= RATING_ACTIVE_DAYS]
 
+# Project ability to each athlete's age at AS_OF (matching deployed_field()).
+# Uses latest observed (age, date) per athlete across clean_all so aging advances
+# smoothly through inactivity and post-40 linear decline applies consistently.
+aging <- deployed_aging(OUT)
+if ("age" %in% names(clean_all)) {
+  age_src <- clean_all[!is.na(age) & is.finite(age) & !is.na(date),
+                       .(athlete_id = as.character(athlete_id),
+                         age = as.numeric(age),
+                         date = as.Date(date))]
+  if (nrow(age_src)) {
+    setorder(age_src, athlete_id, -date)
+    age_last <- age_src[!duplicated(athlete_id),
+                        .(athlete_id, age_now = age + as.numeric(AS_OF - date) / 365.25)]
+    ratings[age_last, age_now := i.age_now, on = "athlete_id"]
+    ok_age <- ratings[!is.na(age_now) & !is.na(age_ref)]
+    if (nrow(ok_age)) {
+      proj <- suppressWarnings(project_ability(ok_age, aging))
+      ratings[proj, `:=`(ability = i.ability, age_shift = i.age_shift),
+              on = c("athlete_id", "event_id")]
+      cli::cli_alert_info(
+        "aging: projected {nrow(proj)} of {nrow(ratings)} rating rows to AS_OF ({as.character(AS_OF)}).")
+    }
+  }
+}
+
 # --- page rank for the thin-record events (DEPLOYED$page_rank, Pete 2026-11-10) ---
 # page_score = ability - k * sqrt(sd_fit^2 + sd_avail^2). `ability` (the version E
 # best estimate) is unchanged and still drives the predicted mark, scales and medal
@@ -644,17 +669,28 @@ if (!is.null(PR) && isTRUE(DEPLOYED$thin_blend$enabled)) {
   if (!all(need_terms %in% names(sdb))) cli::cli_abort("{.file {PR$sd_model}} lacks terms {.val {setdiff(need_terms, names(sdb))}}.")
   last_any <- clean_all[!is.na(date), .(last_any = max(date)), by = .(athlete_id = as.character(athlete_id))]
   ratings[last_any, last_any := i.last_any, on = "athlete_id"]
-  pr_rows <- ratings$event_id %in% PR$events & is.finite(ratings$blend_wR) & ratings$blend_wR > 0
-  ratings[pr_rows, `:=`(
-    .sd_fit = sqrt(exp(sdb[["(Intercept)"]] + sdb[["log1p(gap/30)"]] * log1p(pmax(as.numeric(AS_OF - last_date), 0) / 30) +
-                       sdb[["log(wR_2)"]] * log(blend_wR))) * sdb[["scale"]],
-    .sd_av = sigma_between * (1 - 0.5^(pmax(as.numeric(AS_OF - last_any), 0) / PR$avail_half_life)))]
-  ratings[pr_rows, page_sd := sqrt(.sd_fit^2 + .sd_av^2)]
-  ratings[pr_rows & is.finite(page_sd), page_score := ability - PR$k * page_sd]
-  n_pr <- ratings[pr_rows & is.finite(page_sd), .N]
+  pr_ev <- ratings$event_id %in% PR$events
+  ratings[pr_ev, .w_pr := data.table::fifelse(
+    is.finite(blend_wR) & blend_wR > 0, blend_wR,
+    data.table::fifelse(is.finite(w_total) & w_total > 0, w_total, NA_real_)
+  )]
+  ratings[pr_ev, .sd_av := sigma_between * (1 - 0.5^(pmax(as.numeric(AS_OF - last_any), 0) / PR$avail_half_life))]
+  pr_fit <- pr_ev & is.finite(ratings$.w_pr) & ratings$.w_pr > 0
+  ratings[pr_fit, .sd_fit := sqrt(exp(sdb[["(Intercept)"]] +
+    sdb[["log1p(gap/30)"]] * log1p(pmax(as.numeric(AS_OF - last_date), 0) / 30) +
+    sdb[["log(wR_2)"]] * log(.w_pr))) * sdb[["scale"]]]
+  ratings[pr_fit, page_sd := sqrt(.sd_fit^2 + .sd_av^2)]
+  # Guard: never allow n = 1 / unblended rows in PR$events to retain page_sd = NA
+  # and bypass the uncertainty penalty; fall back to sd_avail (plus ability_se when finite).
+  pr_fb <- pr_ev & !is.finite(ratings$page_sd) & is.finite(ratings$.sd_av)
+  if (any(pr_fb)) {
+    ratings[pr_fb, page_sd := sqrt(data.table::fifelse(is.finite(ability_se), ability_se, 0)^2 + .sd_av^2)]
+  }
+  ratings[pr_ev & is.finite(page_sd), page_score := ability - PR$k * page_sd]
+  n_pr <- ratings[pr_ev & is.finite(page_sd), .N]
   if (n_pr == 0L) cli::cli_abort("page_rank: 0 rows scored in its {length(PR$events)} events; check blend_wR / sigma_between.")
-  cli::cli_alert_info("page_rank: {n_pr} rows in {length(PR$events)} events ordered by ability - {PR$k} x sd (median sd {round(100 * median(ratings[pr_rows, page_sd], na.rm = TRUE), 2)}%).")
-  ratings[, intersect(c(".sd_fit", ".sd_av", "last_any"), names(ratings)) := NULL]
+  cli::cli_alert_info("page_rank: {n_pr} rows in {length(PR$events)} events ordered by ability - {PR$k} x sd (median sd {round(100 * median(ratings[pr_ev, page_sd], na.rm = TRUE), 2)}%).")
+  ratings[, intersect(c(".sd_fit", ".sd_av", ".w_pr", "last_any"), names(ratings)) := NULL]
 }
 
 # Comparable scales, computed WITHIN event over the active population.

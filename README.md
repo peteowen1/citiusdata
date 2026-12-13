@@ -14,7 +14,7 @@ the sentence "read back by `citius` loaders" was never true — nothing in
 | | state |
 |---|---|
 | write side | **done** — `scripts/publish_release.R`, one release per dataset |
-| read side | **not built** — `citius` loaders read local files only |
+| read side | **partly built**: `citius` loaders read local files only, but the `daily-harvest` workflow downloads `corpus-data` and `catalogue-data` from the releases |
 
 So the releases are backup and distribution today, not a live dependency.
 
@@ -26,7 +26,10 @@ torpdata suffixes `-data`, pannadata and bouncerdata mostly do not.
 
 Building the read side needs a partitioning decision first: `torp` splits assets
 by season so one round does not pull 484 MB, whereas `athletics_corpus.parquet`
-is a single 320 MB file.
+is a single ~268 MB file.
+
+Scheduled workflows (`.github/workflows/`): `daily-harvest`, `daily-freshness`,
+`meet-forecast` and `check-scripts`. See `docs/PIPELINE.md`.
 
 ## Why this repo exists
 
