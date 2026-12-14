@@ -21,6 +21,7 @@ library(data.table); library(jsonlite); library(arrow)
 source(here::here("citiusdata", "scripts", "_deployed.R"))
 source(here::here("citiusdata", "scripts", "_merge_guards.R"))
 source(here::here("citiusdata", "scripts", "_display_names.R"))
+source(here::here("citiusdata", "scripts", "_venue_elevation.R"))
 
 OUT     <- here::here("citiusdata", "data")
 BLOG    <- here::here("citiusdata", "blog")
@@ -622,6 +623,14 @@ calibration <- deployed_calibration(OUT)
 CITIUS_RATINGS_SOURCE <- Sys.getenv("CITIUS_RATINGS_SOURCE", "athletics_corpus.rds")
 clean_all <- flag_implausible(hist_src <- setDT(readRDS(file.path(OUT, CITIUS_RATINGS_SOURCE))))
 clean_all <- clean_all[!is.na(event_id) & !is.na(perf)]
+# Attach venue elevation so citius#50 smooth altitude physics fires on corpus marks
+# (athletics_corpus.rds carries venue_city rather than alt_m).
+if (!"alt_m" %in% names(clean_all) && "venue_city" %in% names(clean_all)) {
+  .alt_lk <- unique(venue_elevation(OUT, quiet = TRUE)[, .(venue_city, alt_m)], by = "venue_city")
+  clean_all[.alt_lk, alt_m := i.alt_m, on = "venue_city"]
+  cli::cli_alert_info(
+    "Altitude elevation joined onto corpus: {round(100 * mean(is.finite(clean_all$alt_m)), 1)}% of rows carry alt_m.")
+}
 AS_OF <- max(clean_all$date, na.rm = TRUE)
 ratings <- deployed_ability(clean_all, as_of = AS_OF, calibration = calibration)
 

@@ -32,7 +32,7 @@ DEPLOYED <- list(
   # with other tags in between (my first attempt) failed the check even though
   # every token was present, because the check is on the literal filename
   # remainder, not on token membership.
-  stamp = "2026-10-31 wac_coast_0904_full2_altitude_banded_noroad_refit1031_ss080 (corpus to 2026-10-25, catalogue tiers ed80109b; sigma_context x0.8, ctxsd strip4fam evparams5, debias OFF, blend OFF; thin_blend E + page_rank ON 2026-11-10)",
+  stamp = "2026-12-14 wac_coast_0904_full2_altitude_physics_noroad_refit1031_ss080 (corpus to 2026-11-15, catalogue tiers ed80109b; sigma_context x0.8, ctxsd strip4fam evparams5, debias OFF, blend OFF; thin_blend E + page_rank ON; citius#50 smooth altitude physics + cross_event_prior ON gamma=0.75 source_damp=0.50)",
 
   # HISTORY -- what the model learns from.
   # The corpus is worth 10-50x every parameter change of the week combined:
@@ -174,7 +174,13 @@ DEPLOYED <- list(
   # re-run on today's list (bt_cache_refit_ctrl1031) -- the 09-20 cache scored
   # different meets. Reversible: name the `_refit_ss080` file and restore the
   # 2026-09-20 stamp.
-  calibration = "calibration_corpus_wac_coast_0904_full2_altitude_banded_noroad_refit1031_ss080.rds",
+  # PROMOTED 2026-12-14 (citius#50): `_altitude_physics_noroad_refit1031_ss080`
+  # replaces the legacy 5-band step-function $altitude with citius#50's smooth
+  # two-term air-density + hypoxia physics model (fit_altitude_effect(), h0=200m,
+  # hierarchical EB shrinkage per event toward family x sex prior, road excluded),
+  # fitted on 5.36M outdoor corpus rows. Every other slot is byte-identical to
+  # `_altitude_banded_noroad_refit1031_ss080`.
+  calibration = "calibration_corpus_wac_coast_0904_full2_altitude_physics_noroad_refit1031_ss080.rds",
 
   # AGING -- Two-Way FE (calendar-year period-shock controlled) smooth concave
   # difference curve (fixes 2017-2023 super-shoe bias in road running).
@@ -457,6 +463,21 @@ DEPLOYED <- list(
     link_athletes = 25000L
   ),
 
+  # CROSS-EVENT EMPIRICAL-BAYES TRANSFER PRIOR (citius#50, promoted 2026-12-14).
+  # Replaces each athlete's unconditional event-mean shrinkage target prior_mu
+  # with a precision-weighted EB prior from rated neighbouring events across 64
+  # directed pairs (100m<->200m, 400m<->800m, 1500m<->5000m, 5k<->10k<->HM<->Mar,
+  # Indoor<->Outdoor, plus extended track/road neighbours). OOS-validated
+  # (-30.1% debutant RMSE) at gamma = 0.75, source_damp = 0.50.
+  # Code: citius::fit_cross_event_transfer(), citius::apply_cross_event_prior().
+  cross_event_prior = list(
+    enabled = TRUE,
+    file = "cross_event_transfer_20261214.rds",
+    gamma = 0.75,
+    source_damp = 0.50,
+    include_debutants = FALSE
+  ),
+
   # THIN-RECORD ADJUSTMENT, "version C". FAILED the championship backtest
   # 2026-11-09 (2025+ R1 races: concordance -1.33, CI -2.58 to -0.14; DECISIONS
   # 2026-11-09) and stays OFF; kept only as the measured negative result. Its
@@ -584,6 +605,59 @@ deployed_aging <- function(dir) {
     cli::cli_abort("Deployed aging curve {.file {DEPLOYED$aging}} is missing.")
   }
   readRDS(f)
+}
+
+#' The cross-event EB transfer table DEPLOYED names, or NULL when disabled.
+#'
+#' Aborts loudly if enabled and the file is absent so a missing transfer table
+#' never silently turns off the cross-event prior.
+deployed_cross_event_transfer <- function(dir = here::here("citiusdata", "data"),
+                                          cfg = DEPLOYED$cross_event_prior) {
+  if (!isTRUE(cfg$enabled)) return(NULL)
+  nm <- cfg$file
+  if (is.null(nm) || !nzchar(nm)) {
+    cli::cli_abort("DEPLOYED$cross_event_prior is enabled but names no transfer file.")
+  }
+  f <- file.path(dir, nm)
+  if (!file.exists(f)) {
+    cli::cli_abort(c(
+      "x" = "DEPLOYED$cross_event_prior names {.file {nm}} but it is not at {.path {f}}.",
+      "i" = "Build it with {.code Rscript citiusdata/scripts/fit_altitude_physics_and_transfer.R}."
+    ))
+  }
+  tf <- data.table::as.data.table(readRDS(f))
+  need <- c("src_event_id", "event_id", "alpha", "beta", "tau2")
+  miss <- setdiff(need, names(tf))
+  if (length(miss)) {
+    cli::cli_abort("{.file {nm}} is missing required column{?s}: {.field {miss}}.")
+  }
+  tf
+}
+
+#' Apply citius#50 Empirical-Bayes cross-event transfer prior to an ability table.
+deployed_cross_event_prior <- function(ab,
+                                       transfer = deployed_cross_event_transfer(),
+                                       cfg = DEPLOYED$cross_event_prior,
+                                       include_debutants = isTRUE(cfg$include_debutants)) {
+  if (!isTRUE(cfg$enabled) || is.null(transfer) || !nrow(ab)) return(ab)
+  before <- data.table::copy(ab$ability)
+  out <- apply_cross_event_prior(
+    ab,
+    transfer = transfer,
+    gamma = if (!is.null(cfg$gamma)) cfg$gamma else 0.75,
+    source_damp = if (!is.null(cfg$source_damp)) cfg$source_damp else 0.50,
+    include_debutants = isTRUE(include_debutants)
+  )
+  n_hit <- sum(out$transfer_n_sources > 0L, na.rm = TRUE)
+  n_moved <- if (length(before) == nrow(out)) {
+    sum(is.finite(before) & is.finite(out$ability) & abs(out$ability - before) > 1e-12)
+  } else {
+    n_hit
+  }
+  cli::cli_alert_info(
+    "cross_event_prior ({cfg$file}, gamma={cfg$gamma}, damp={cfg$source_damp}): informed {n_hit} and shifted {n_moved} of {nrow(out)} ability rows."
+  )
+  out
 }
 
 #' Read deployed history for a set of events and a date window.
@@ -764,6 +838,7 @@ deployed_ability <- function(past, as_of, calibration,
       cli::cli_alert_info("neighbour_combine: 0 usable links this call; no rows adjusted.")
     }
   }
+  ab <- deployed_cross_event_prior(ab)
   ab <- deployed_thin_record(ab, past, as_of, calibration, event_params)
   ab <- deployed_thin_blend(ab, past, as_of, calibration, event_params)
   deployed_debias(ab, debias)
@@ -805,6 +880,19 @@ deployed_thin_blend <- function(ab, past, as_of, calibration,
   lng <- .deployed_ability_raw(past_s, as_of, calibration,
                                data.table::copy(ep)[event_id %in% cfg$events, half_life := cfg$long_days],
                                weight_col = wcol)
+  # Preserve cross-event EB prior_mu on thin-blend events so low-sample athletes
+  # in 800m/1500m/5000m shrink toward their cross-event prior rather than the
+  # unconditional event mean, while deep-record athletes keep version-E blend.
+  if ("transfer_n_sources" %in% names(ab) && "prior_mu" %in% names(ab) && "prior_mu" %in% names(lng)) {
+    eb_mu <- ab[in_scope & transfer_n_sources > 0L & is.finite(prior_mu),
+                .(athlete_id = as.character(athlete_id), event_id, .eb_mu = prior_mu)]
+    if (nrow(eb_mu)) {
+      lng_key_type <- class(lng$athlete_id)
+      lng[, athlete_id := as.character(athlete_id)]
+      lng[eb_mu, prior_mu := i..eb_mu, on = c("athlete_id", "event_id")]
+      if (identical(lng_key_type, "integer")) lng[, athlete_id := as.integer(athlete_id)]
+    }
+  }
   part <- apply_record_blend(ab[in_scope], rec, lng, kappa_mult = cfg$kappa_mult)
   out <- data.table::copy(ab)
   stopifnot(nrow(part) == sum(in_scope))
@@ -988,6 +1076,9 @@ deployed_history_key <- function(past, dir = here::here("citiusdata", "data")) {
   tr <- DEPLOYED$thin_record
   if (isTRUE(tr$enabled))
     key$thin_record <- list(tr, unname(tools::md5sum(file.path(dir, tr$gap_offsets))))
+  cep <- DEPLOYED$cross_event_prior
+  if (isTRUE(cep$enabled))
+    key$cross_event_prior <- list(cep, unname(tools::md5sum(file.path(dir, cep$file))))
   digest::digest(key)
 }
 
@@ -1244,24 +1335,23 @@ deployed_field <- function(entrants, aging = NULL, ages = NULL,
   if (!is.null(venue_alt_m) && is.finite(venue_alt_m) &&
       !is.null(calibration$altitude) && NROW(calibration$altitude) &&
       "event_id" %in% names(entrants)) {
-    .at <- data.table::as.data.table(calibration$altitude)
-    .fam <- citius::citius_events()
-    .fv <- .fam$family[match(entrants$event_id, .fam$event_id)]
-    # has_cr = TRUE is the regime the deployed ability is built in: the deployed
-    # calibration carries $race and $race_shock, so estimate_ability() applies
-    # the field-size-shrunk race strip. Using the other scope would add back a
-    # coefficient fitted against a different quantity.
-    .b <- .at$beta[match(paste(.fv, "TRUE"), paste(.at$family, .at$has_cr))]
-    .b[!is.finite(.b)] <- 0
-    if (any(.b != 0)) {
-      entrants[, ability := ability + .b * (as.numeric(venue_alt_m) / 1000)]
+    .sh <- citius::altitude_effect(venue_alt_m, entrants$event_id,
+                                   calibration$altitude, has_cr = TRUE)
+    .sh[!is.finite(.sh)] <- 0
+    if (any(.sh != 0)) {
+      entrants[, ability := ability + .sh]
+      if ("ability_peak" %in% names(entrants)) {
+        entrants[, ability_peak := ability_peak + .sh]
+      }
+      .fam <- citius::citius_events()
+      .fv <- .fam$family[match(entrants$event_id, .fam$event_id)]
       cli::cli_alert_info(
-        "altitude add-back: {venue_alt_m} m applied to {sum(.b != 0)} of {nrow(entrants)} entrant{?s} ({length(unique(.fv[.b != 0]))} famil{?y/ies}).")
-    } else {
-      # Loud, because a calibration WITH $altitude that moves nothing is the
-      # silently-inert shape that cost two arms on 2026-09-17.
+        "altitude add-back: {venue_alt_m} m applied to {sum(.sh != 0)} of {nrow(entrants)} entrant{?s} ({length(unique(.fv[.sh != 0]))} famil{?y/ies}).")
+    } else if (as.numeric(venue_alt_m) > 200) {
+      # Loud above h0=200m, because a calibration WITH $altitude that moves nothing
+      # at elevation is the silently-inert shape that cost two arms on 2026-09-17.
       cli::cli_alert_warning(
-        "altitude add-back requested at {venue_alt_m} m but every family coefficient is zero -- nothing applied.")
+        "altitude add-back requested at {venue_alt_m} m but every entrant shift is zero -- nothing applied.")
     }
   }
   entrants[]

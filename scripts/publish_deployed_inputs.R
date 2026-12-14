@@ -76,8 +76,11 @@ source(deployed_r)
 # hit that abort on the very first deployed_ability() call -- the promoted
 # event_params.rds was never part of the manifest, so a runner would never
 # have it. Caught in review before a single CI run paid for it.
-from_deployed <- c(DEPLOYED$history_rds, DEPLOYED$calibration, DEPLOYED$aging,
-                    DEPLOYED$event_params)
+from_deployed <- c(
+  DEPLOYED$history_rds, DEPLOYED$calibration, DEPLOYED$aging,
+  DEPLOYED$event_params,
+  if (isTRUE(DEPLOYED$cross_event_prior$enabled)) DEPLOYED$cross_event_prior$file
+)
 fixed <- c(
   "championship_results.rds",
   "competition_catalogue.parquet",
