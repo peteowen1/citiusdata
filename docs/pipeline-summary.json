@@ -3,71 +3,71 @@
  "doc_path": "docs/PIPELINE.md",
  "title": "citiusdata harvest pipeline",
  "about": "What the daily athletics harvest does on GitHub Actions, in order, and how long each part takes: from asking World Athletics which recent meets have results we do not hold, to the fetched results waiting in the pending-harvest release. It stages results only. It never adds them to championship_results.rds, the corpus or the catalogue; that stays a deliberate step done by hand. Only the daily harvest is listed. meet-forecast.yml is left out because its last successful run was on 7 Sep 2026; daily-freshness.yml is a monitor.",
- "newest_run_utc": "2026-12-06T23:00:02Z",
- "newest_run_sydney": "7 Dec 2026, 10:00am",
+ "newest_run_utc": "2026-12-14T06:52:11Z",
+ "newest_run_sydney": "14 Dec 2026, 5:52pm",
  "pipelines": [
   {
    "name": "Daily harvest",
    "workflow": "daily-harvest.yml",
    "about": "One job, once a day. It finds every meet on the World Athletics calendar (last 21 days) that has results and is not already in our corpus or catalogue, fetches each one, and uploads the raw results to the pending-harvest release. How long it takes depends mostly on how many meets are pending that day (37 in the 24 Nov run) and on the upload. Only scheduled runs are counted.",
    "triggers": "GitHub's own schedule, 4am Sydney time in summer (3am in winter); GitHub's cron is best-effort, so recent runs have started between about 7:30am and 2pm Sydney, 4 to 10 hours late. It can also be started by hand, naming meets to force and choosing whether to upload. Nothing reads what it publishes automatically.",
-   "median_s": 405.0,
-   "min_s": 368.0,
-   "max_s": 499.0,
+   "median_s": 608.0,
+   "min_s": 458.0,
+   "max_s": 772.0,
    "runs": [
     {
-     "id": 47713452083,
-     "url": "https://github.com/peteowen1/citiusdata/actions/runs/47713452083",
+     "id": 49230464204,
+     "url": "https://github.com/peteowen1/citiusdata/actions/runs/49230464204",
      "event": "schedule",
      "branch": "dev",
      "title": "Daily harvest",
-     "started_utc": "2026-12-06T23:00:02Z",
-     "started_sydney": "7 Dec 2026, 10:00am",
-     "wall_s": 471.0,
-     "queued_s": 3.0
-    },
-    {
-     "id": 47579351074,
-     "url": "https://github.com/peteowen1/citiusdata/actions/runs/47579351074",
-     "event": "schedule",
-     "branch": "dev",
-     "title": "Daily harvest",
-     "started_utc": "2026-12-05T22:52:57Z",
-     "started_sydney": "6 Dec 2026, 9:52am",
-     "wall_s": 405.0,
-     "queued_s": 3.0
-    },
-    {
-     "id": 47448060270,
-     "url": "https://github.com/peteowen1/citiusdata/actions/runs/47448060270",
-     "event": "schedule",
-     "branch": "dev",
-     "title": "Daily harvest",
-     "started_utc": "2026-12-04T23:36:14Z",
-     "started_sydney": "5 Dec 2026, 10:36am",
-     "wall_s": 382.0,
+     "started_utc": "2026-12-14T06:52:11Z",
+     "started_sydney": "14 Dec 2026, 5:52pm",
+     "wall_s": 572.0,
      "queued_s": 2.0
     },
     {
-     "id": 47175094909,
-     "url": "https://github.com/peteowen1/citiusdata/actions/runs/47175094909",
+     "id": 49077840335,
+     "url": "https://github.com/peteowen1/citiusdata/actions/runs/49077840335",
      "event": "schedule",
      "branch": "dev",
      "title": "Daily harvest",
-     "started_utc": "2026-12-03T18:33:17Z",
-     "started_sydney": "4 Dec 2026, 5:33am",
-     "wall_s": 368.0,
+     "started_utc": "2026-12-13T06:40:33Z",
+     "started_sydney": "13 Dec 2026, 5:40pm",
+     "wall_s": 458.0,
+     "queued_s": 2.0
+    },
+    {
+     "id": 48952586044,
+     "url": "https://github.com/peteowen1/citiusdata/actions/runs/48952586044",
+     "event": "schedule",
+     "branch": "dev",
+     "title": "Daily harvest",
+     "started_utc": "2026-12-12T08:30:27Z",
+     "started_sydney": "12 Dec 2026, 7:30pm",
+     "wall_s": 608.0,
      "queued_s": 3.0
     },
     {
-     "id": 46900125281,
-     "url": "https://github.com/peteowen1/citiusdata/actions/runs/46900125281",
+     "id": 48743397076,
+     "url": "https://github.com/peteowen1/citiusdata/actions/runs/48743397076",
      "event": "schedule",
      "branch": "dev",
      "title": "Daily harvest",
-     "started_utc": "2026-12-02T14:13:35Z",
-     "started_sydney": "3 Dec 2026, 1:13am",
-     "wall_s": 499.0,
+     "started_utc": "2026-12-11T08:16:47Z",
+     "started_sydney": "11 Dec 2026, 7:16pm",
+     "wall_s": 772.0,
+     "queued_s": 2.0
+    },
+    {
+     "id": 48487743744,
+     "url": "https://github.com/peteowen1/citiusdata/actions/runs/48487743744",
+     "event": "schedule",
+     "branch": "dev",
+     "title": "Daily harvest",
+     "started_utc": "2026-12-10T06:29:24Z",
+     "started_sydney": "10 Dec 2026, 5:29pm",
+     "wall_s": 724.0,
      "queued_s": 3.0
     }
    ],
@@ -76,11 +76,11 @@
      "name": "harvest",
      "about": "Fetches the results of every recent completed meet we do not hold and stages them on the pending-harvest release",
      "legs": 1,
-     "median_s": 405.0,
-     "min_s": 368.0,
-     "max_s": 499.0,
-     "leg_median_s": 405.0,
-     "slowest_leg_median_s": 405.0,
+     "median_s": 608.0,
+     "min_s": 458.0,
+     "max_s": 772.0,
+     "leg_median_s": 608.0,
+     "slowest_leg_median_s": 608.0,
      "runs_seen": 5,
      "steps": [
       {
@@ -89,7 +89,7 @@
        "source": "builtin",
        "median_s": 2.0,
        "min_s": 1.0,
-       "max_s": 3.0,
+       "max_s": 4.0,
        "n": 5,
        "of": 5
       },
@@ -99,7 +99,7 @@
        "source": "config",
        "median_s": 1.0,
        "min_s": 1.0,
-       "max_s": 2.0,
+       "max_s": 3.0,
        "n": 5,
        "of": 5
       },
@@ -127,9 +127,9 @@
        "name": "Setup R",
        "about": "Installs R 4.5.0 (from the public package mirror)",
        "source": "config",
-       "median_s": 27.0,
-       "min_s": 24.0,
-       "max_s": 31.0,
+       "median_s": 23.0,
+       "min_s": 21.0,
+       "max_s": 60.0,
        "n": 5,
        "of": 5
       },
@@ -137,9 +137,9 @@
        "name": "Setup R dependencies",
        "about": "Installs the R packages citius needs, plus devtools, here, cli, data.table, arrow, httr2, jsonlite, withr, piggyback and digest",
        "source": "config",
-       "median_s": 49.0,
-       "min_s": 43.0,
-       "max_s": 60.0,
+       "median_s": 41.0,
+       "min_s": 33.0,
+       "max_s": 47.0,
        "n": 5,
        "of": 5
       },
@@ -147,9 +147,9 @@
        "name": "Download the held-id inputs",
        "about": "Downloads athletics_corpus.parquet (about 268 MB, from the corpus-data release) and competition_catalogue.parquet (from the catalogue-data release); together they are the list of competition ids we already hold. Fails the run if either download fails",
        "source": "config",
-       "median_s": 7.0,
-       "min_s": 5.0,
-       "max_s": 9.0,
+       "median_s": 6.0,
+       "min_s": 4.0,
+       "max_s": 10.0,
        "n": 5,
        "of": 5
       },
@@ -157,9 +157,9 @@
        "name": "Harvest pending meets",
        "about": "Runs scripts/harvest_pending_meets.R: reads the held ids, fetches the World Athletics calendar for the last 21 days, picks meets with results that we do not hold (skipping ones already staged more than 7 days ago), fetches each with harvest_wa_results.R, then uploads the files to the pending-harvest release. Fails if the calendar fetch is incomplete, or if every meet failed",
        "source": "config",
-       "median_s": 318.0,
-       "min_s": 281.0,
-       "max_s": 385.0,
+       "median_s": 527.0,
+       "min_s": 390.0,
+       "max_s": 680.0,
        "n": 5,
        "of": 5
       },
@@ -167,8 +167,8 @@
        "name": "Collect the staged results",
        "about": "Keeps the fetched *_raw_results.rds files and the harvest log as a downloadable bundle for 30 days, even if an earlier step failed",
        "source": "config",
-       "median_s": 2.0,
-       "min_s": 1.0,
+       "median_s": 1.0,
+       "min_s": 0.0,
        "max_s": 2.0,
        "n": 5,
        "of": 5
@@ -177,9 +177,9 @@
        "name": "Post Setup R dependencies",
        "about": "Clean-up for an earlier step (saves caches, removes credentials)",
        "source": "builtin",
-       "median_s": 3.0,
-       "min_s": 0.0,
-       "max_s": 4.0,
+       "median_s": 4.0,
+       "min_s": 1.0,
+       "max_s": 6.0,
        "n": 5,
        "of": 5
       },
@@ -199,7 +199,7 @@
        "source": "builtin",
        "median_s": 0.0,
        "min_s": 0.0,
-       "max_s": 1.0,
+       "max_s": 0.0,
        "n": 5,
        "of": 5
       },
@@ -218,23 +218,23 @@
       "the stages of harvest_pending_meets.R": [
        {
         "name": "pending",
-        "median_s": 105.34852,
-        "min_s": 71.501024,
-        "max_s": 117.872785,
+        "median_s": 168.589379,
+        "min_s": 97.332993,
+        "max_s": 235.047567,
         "n": 5
        },
        {
         "name": "Summary",
-        "median_s": 0.011589,
-        "min_s": 0.006875,
-        "max_s": 0.017951,
+        "median_s": 0.009818,
+        "min_s": 0.005319,
+        "max_s": 0.016898,
         "n": 5
        },
        {
         "name": "Publishing to pending-harvest",
-        "median_s": 204.481882,
-        "min_s": 201.698241,
-        "max_s": 258.282633,
+        "median_s": 367.984957,
+        "min_s": 242.862877,
+        "max_s": 494.137042,
         "n": 5
        }
       ]
@@ -254,9 +254,9 @@
      "jobs": [
       "harvest"
      ],
-     "median_s": 405.0,
-     "min_s": 368.0,
-     "max_s": 499.0,
+     "median_s": 608.0,
+     "min_s": 458.0,
+     "max_s": 772.0,
      "slowest": "harvest",
      "parallel": false
     }
@@ -269,31 +269,31 @@
      "job": "harvest",
      "step": "Harvest pending meets",
      "about": "Runs scripts/harvest_pending_meets.R: reads the held ids, fetches the World Athletics calendar for the last 21 days, picks meets with results that we do not hold (skipping ones already staged more than 7 days ago), fetches each with harvest_wa_results.R, then uploads the files to the pending-harvest release. Fails if the calendar fetch is incomplete, or if every meet failed",
-     "median_s": 318.0
+     "median_s": 527.0
     },
     {
      "job": "harvest",
      "step": "Setup R dependencies",
      "about": "Installs the R packages citius needs, plus devtools, here, cli, data.table, arrow, httr2, jsonlite, withr, piggyback and digest",
-     "median_s": 49.0
+     "median_s": 41.0
     },
     {
      "job": "harvest",
      "step": "Setup R",
      "about": "Installs R 4.5.0 (from the public package mirror)",
-     "median_s": 27.0
+     "median_s": 23.0
     },
     {
      "job": "harvest",
      "step": "Download the held-id inputs",
      "about": "Downloads athletics_corpus.parquet (about 268 MB, from the corpus-data release) and competition_catalogue.parquet (from the catalogue-data release); together they are the list of competition ids we already hold. Fails the run if either download fails",
-     "median_s": 7.0
+     "median_s": 6.0
     },
     {
      "job": "harvest",
      "step": "Post Setup R dependencies",
      "about": "Clean-up for an earlier step (saves caches, removes credentials)",
-     "median_s": 3.0
+     "median_s": 4.0
     }
    ]
   }
