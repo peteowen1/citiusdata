@@ -245,15 +245,19 @@ but the discovery method itself had no way to know that without a manual
 check) and had real, measured gaps against the calendar `worldathletics.org`
 itself serves.
 
-Four new `citius` functions, all fetching data embedded in
-`worldathletics.org`'s own server-rendered pages (`window.__NEXT_DATA__`),
-confirmed fetchable via plain `httr2`, no browser needed:
+Four `citius` functions, all first-party and fetchable via plain `httr2`,
+no browser needed. **World Athletics rebuilt its site about 2026-12-15** and
+the `window.__NEXT_DATA__` block these were built on is gone; all were
+rewritten on 2026-12-19/20. Where each reads now, and the traps in each, is
+in `citiusverse/docs/reference/harvesting.md` ("World Athletics rebuilt its
+site").
 
 - `athletics_calendar()` / `athletics_calendar_all()` — a real,
   date-range-queryable, paginated competition list (39,290 measured
   2026-08-30, spanning recorded history through scheduled future events).
-- `athletics_athlete_official_profile()` — authoritative registered name/
-  birthdate/country by `athlete_id`, sidestepping name-string guessing
+- `athletics_athlete_official_profile()`: authoritative registered name,
+  birthdate, country code and sex by `athlete_id` (the country's full name
+  and the secondary id are no longer sent), sidestepping name-string guessing
   (the corpus stores "Armand Duplantis", not "Mondo Duplantis"; "Sydney
   Mclaughlin", not "McLaughlin" — a name-grep sanity check missed both
   before this existed).
@@ -266,8 +270,13 @@ confirmed fetchable via plain `httr2`, no browser needed:
   replacement** — its own roxygen `@section` documents real, irreducible
   gaps (no `race_key` equivalent, no structured discipline/venue split, none
   of this package's derived columns, race-level dates frequently missing).
+  Some of that list predates the 2026-12 rewrite, which added a per-race
+  reference (`race_ref`) and a date for every day; read the roxygen, not
+  this line.
 
-**None of these four are wired into any routine harvest script.** They were
+**Only the calendar is wired into a routine harvest script**
+(`harvest_pending_meets.R` calls `athletics_calendar_all()` to find meets,
+then fetches results from the wrapper). The other three are not. They were
 used today for a one-off backfill (26 competitions the wrapper couldn't
 serve; 22 recovered and merged into `championship_results.rds`) and proven
 against real data, but `harvest_missing_majors.R`'s keyword sweep is still
