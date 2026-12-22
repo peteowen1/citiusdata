@@ -20,12 +20,9 @@
 # waiting", which changes the manual job from a multi-step discovery-and-
 # harvest into a single append.
 #
-# NO CREDENTIAL IS NEEDED, and that is what makes it schedulable. The WA edge
-# and client key rotate without notice -- 4881 retired 2026-09-09, 4883 gone by
-# 09-12, 4888 then, 4892 by 09-14 -- but neither is a secret: both are compiled
-# into the public Next.js bundle every visitor downloads. discover_wa_endpoint.R
-# reads them fresh each run, which is why a stored GitHub secret for this was
-# always going to be wrong within days.
+# NO CREDENTIAL IS NEEDED, and that is what makes it schedulable. Calendar and
+# results both come from World Athletics' public pages through citius; the tier
+# of some events comes from the community mirror (see harvest_wa_results.R).
 #
 # Usage:
 #   Rscript citiusdata/scripts/harvest_pending_meets.R
@@ -147,7 +144,8 @@ if (length(forced)) {
   # (RAW_F), so a staged calendar meet is picked up by its competition id with
   # no renaming step.
   pending <- done[, .(meet_id = paste0("meet_", cid), wa_competition_id = cid,
-                      name = if ("name" %in% names(done)) name else NA_character_)]
+                      name = if ("name" %in% names(done)) name else NA_character_,
+                      meet_code = if ("meet_code" %in% names(done)) meet_code else NA_character_)]
 }
 
 if (!nrow(pending)) {
@@ -172,7 +170,10 @@ for (i in seq_len(nrow(pending))) {
   out_f <- file.path(D, paste0(m$meet_id, "_raw_results.rds"))
   ok <- tryCatch({
     withr::with_envvar(
-      c(CITIUS_COMP = as.character(comp), CITIUS_MEET = m$meet_id),
+      c(CITIUS_COMP = as.character(comp), CITIUS_MEET = m$meet_id,
+        # From the calendar: the results page does not carry it. Blank for a
+        # forced meet, which comes from the csv.
+        CITIUS_MEET_CODE = if (isTRUE(!is.na(m$meet_code))) m$meet_code else ""),
       source(file.path(S, "harvest_wa_results.R"), local = new.env()))
     TRUE
   }, error = function(e) { cli_alert_danger("{m$meet_id}: {conditionMessage(e)}"); FALSE })

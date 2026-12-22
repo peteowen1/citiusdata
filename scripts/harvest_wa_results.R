@@ -1,27 +1,39 @@
-# Harvest a competition's results straight from World Athletics' GraphQL API.
+# Harvest a competition's results from World Athletics' own results page.
 #
 #   CITIUS_COMP=7212925 CITIUS_MEET=budapest2026 Rscript citiusdata/scripts/harvest_wa_results.R
 #
-# WHY THIS EXISTS. Our only athletics results route was the community mirror
-# `worldathletics.nimarion.de`, which is a thin wrapper over this same API. On
-# 2026-09-12 it returned 500 for EVERY competition -- Brussels, Budapest and
-# Birmingham alike -- which left us unable to score a meet that was running that
-# day. A single upstream with no fallback is not a route, it is a hope.
+# REWRITTEN 2026-12-22. World Athletics rebuilt its site about 15 Dec 2026 and
+# the GraphQL key this script used to discover is gone from it: every meet
+# failed with "found no key/edge pair" (Daily harvest run 50924159930, 107 of
+# 107). Results now come from citius::athletics_calendar_results(), which reads
+# the rebuilt page. Checked against files staged by the old route on 6 meets
+# (Budapest 439 rows, Brussels 355, and four small ones): same rows, same
+# athlete ids, same marks.
 #
-# This talks to World Athletics directly. The endpoint pair it needs rotates, so
-# it is read fresh each run by `discover_wa_endpoint.R` rather than stored; see
-# that script's header for why storing the key is the wrong instinct.
+# WHERE THE TIER COMES FROM. `race_code` (OW/GW/GL/DF/A-F) varies within a meet
+# and the rebuilt page only names it in a group heading, "Diamond Discipline -
+# DF", which it shows for titled event groups. For the rest it comes
+# from the community mirror, whose `category` is the same field, matched on day,
+# event id and group title. A meet whose tier cannot be read is an ERROR, not a
+# file with a blank tier: a blank would be merged into the training data and
+# the meet would never be fetched again. meet_code is NOT copied into it; the
+# two differ in real meets (docs/reference/tier-terminology.md).
+# CITIUS_ALLOW_NO_RACE_CODE=1 stages the results anyway (e.g. to score a meet
+# on the day while the mirror is down).
 #
-# It writes `<meet>_raw_results.rds` in the shape `score_meet.R` already expects,
-# so the scorer needs no change: point it at the file with CITIUS_RESULTS_CACHE.
+# WHAT THE REBUILT PAGE NO LONGER SENDS, kept as empty columns: race_id,
+# result_id, remark, athlete_hash, iaaf_id, has_profile, per_result_wind. The
+# pre-race start list and the event summary are gone too, so the two sibling
+# files (_raw_startlist, _raw_summary) are no longer written; an empty one would
+# claim we asked and there was none.
 #
-# ROUND NAMES ARE THE MEET'S OWN. Budapest was catalogued as "finals only - no
-# heats" and day 1 in fact ran semifinals, so nothing here infers a round from
-# the schedule -- `round` is whatever WA calls it.
+# It writes `<meet>_raw_results.rds` in the shape `score_meet.R` and
+# `_map_harvest_to_championship.R` already expect.
 
 suppressMessages({
-  devtools::load_all(here::here("citius"))   # match_event()
-  library(httr2)
+  # Once per session: the adapter remembers the page's request id, and
+  # reloading the package for every meet of a batch would look it up again.
+  if (!"citius" %in% loadedNamespaces()) devtools::load_all(here::here("citius"), quiet = TRUE)
   library(data.table)
   library(cli)
 })
@@ -30,332 +42,132 @@ suppressMessages({
 
 COMP <- suppressWarnings(as.integer(Sys.getenv("CITIUS_COMP", "")))
 MEET <- Sys.getenv("CITIUS_MEET", "")
-DAYS <- as.integer(strsplit(Sys.getenv("CITIUS_DAYS", "1,2,3,4,5,6,7,8"), ",")[[1]])
+ALLOW_NO_CODE <- nzchar(Sys.getenv("CITIUS_ALLOW_NO_RACE_CODE", ""))
 if (is.na(COMP)) cli_abort("Set {.envvar CITIUS_COMP} to a World Athletics competition id.")
 if (!nzchar(MEET)) cli_abort("Set {.envvar CITIUS_MEET} to a calendar meet_id (names the output file).")
 
-# --- endpoint -----------------------------------------------------------------
-# REUSED IF THE CALLER ALREADY HAS ONE. Discovery costs 2.93s (measured
-# 2026-09-17) against a ~4.2s total per meet, so a batch that spawns one
-# process per meet spends ~70% of its life re-deriving the same endpoint --
-# about 4.0 hours of the 5h48m the 4,949-meet run took. harvest_meets_batch.R
-# discovers once and sources this in a loop; a standalone run is unchanged
-# because `ep` does not exist in a fresh session.
-#
-# Guarded on the pair actually being usable, not merely present, so a stale or
-# half-built object falls back to discovery rather than failing every meet.
-if (exists("ep", inherits = FALSE) && is.list(ep) &&
-    !is.null(ep$url) && !is.null(ep$key) && isTRUE(ep$status == 200L)) {
-  cli_alert_info("Reusing endpoint {.val {ep$edge}} from the caller.")
-} else ep <- local({
-  o <- capture.output(v <- source(
-    file.path(here::here("citiusdata", "scripts"), "discover_wa_endpoint.R"))$value)
-  v
-})
-if (is.na(ep$status) || ep$status != 200L) {
-  cli_abort(c("Endpoint discovery returned HTTP {ep$status}.",
-              i = "Run {.file discover_wa_endpoint.R} on its own to see why."))
-}
-cli_alert_success("Endpoint live: {.val {ep$edge}}")
-
-# EVERY FIELD THE SCHEMA OFFERS on this path, enumerated by introspection
-# 2026-09-14 rather than guessed. The previous query asked for five fields on
-# the result and none of the competition metadata, which is why appending a
-# meet looked blocked on the dead mirror: `tier` was assumed to be something
-# only the mirror enriched, when in fact it is `rankingCategory` and we simply
-# never asked. Verified against Brussels, already in championship_results.rds:
-# the API returns DF/GW/A/F and the stored rows carry DF 237, F 57, A 31,
-# GW 30 -- the same vocabulary.
-#
-# Per Pete's standing rule (~/.claude/CLAUDE.md, Data & Analysis): capture
-# every field the API returns and decide what is useful later, because
-# dropping one at parse time is a decision you cannot revisit without a
-# re-harvest, and re-harvesting is expensive enough that "we can get it later"
-# is false in practice.
-#
-# rankingCategory appears on BOTH competition and eventTitle. The eventTitle
-# one is the one that matters: tier varies WITHIN a meet (2025 Weltklasse
-# Zurich carries A, DF, F and GW across its own results), which is the whole
-# reason build_competition_catalogue.R exists.
-GQL <- 'query($id:Int,$day:Int){getCalendarCompetitionResults(competitionId:$id,day:$day){
- competition{name venue startDate endDate dateRange rankingCategory}
- eventTitles{eventTitle rankingCategory events{event eventId gender isRelay perResultWind withWind
-  summary{placeInRace placeInRound raceNumber mark nationality points records wind
-   competitor{id name urlSlug birthDate iaafId}}
-  races{race raceId raceNumber date day wind
-   startList{order bib pb sb competitor{id name urlSlug birthDate country}}
-   results{id remark mark nationality place points qualified records wind
-    competitor{id name urlSlug birthDate iaafId hasProfile
-     teamMembers{id name urlSlug iaafId}}}}}}}}'
-
-# EVERY BRANCH IS NOW TAKEN, including two that returned zero rows on both
-# meets tested (Budapest, Brussels) on 2026-09-14.
-#
-# An earlier version of this script skipped them on the reasoning that they
-# were empty and would need their own output tables. That is the "decide what
-# to do with it later" the capture rule exists to prevent: empty for two
-# COMPLETED meets is not empty always.
-#
-#   race.startList   lane order, bib, and the athlete's PB and SB as at the
-#                    meet. Pre-race data, so a finished meet has none -- but a
-#                    meet that has NOT run is exactly when we would want it,
-#                    and PB/SB at entry time is a signal we have nowhere else.
-#   event.summary    placeInRace vs placeInRound, a distinction nothing else
-#                    in our data carries and which matters for heats.
-#
-# Both are arrays at a different nesting level from results, so forcing them
-# into the per-result table would duplicate rows. They are written as their
-# OWN staged files instead -- see the writers at the bottom of this script.
-
-pull_day <- function(day) {
-  r <- request(ep$url) |>
-    req_headers(accept = "*/*", `content-type` = "application/json",
-                `x-api-key` = ep$key, `x-amz-user-agent` = "aws-amplify/3.0.7") |>
-    req_body_json(list(query = GQL, variables = list(id = COMP, day = day))) |>
-    req_timeout(60) |>
-    req_error(is_error = function(x) FALSE) |>
-    req_perform()
-  if (resp_status(r) != 200L) {
-    cli_alert_warning("day {day}: HTTP {resp_status(r)}")
-    return(NULL)
-  }
-  body <- resp_body_json(r)
-  # A GraphQL 200 can still carry an `errors` array with data = null. That is a
-  # SERVER FAULT, not "this meet has no results" -- and until 2026-09-17 the two
-  # were indistinguishable downstream, because only $data was read. The wrong
-  # one sends people chasing a data gap that no amount of harvesting can close.
-  #
-  # Measured: 38 catalogue meets flagged has_api_results = TRUE return
-  # errorType "Lambda:Unhandled", message "Cannot read properties of undefined
-  # (reading 'events')" -- for day:1, for every other day, and with no day
-  # argument at all. WA's own resolver throws for those competitions; nothing we
-  # send changes it. They had been reported as "returned no results on days
-  # 1..8", which reads as an empty meet and is not what happened.
-  if (length(body$errors)) {
-    GQL_ERR$type <<- body$errors[[1]]$errorType %||% NA_character_
-    GQL_ERR$msg  <<- body$errors[[1]]$message   %||% "unknown GraphQL error"
-    cli_alert_warning("day {day}: server error {.val {GQL_ERR$type}} -- {GQL_ERR$msg}")
-    return(NULL)
-  }
-  d <- body$data$getCalendarCompetitionResults
-  # The two sibling branches, stashed for the writers below. They are arrays at
-  # a different nesting level from results, so they cannot share this table
-  # without duplicating rows -- they get their own files instead of being
-  # dropped. `<<-` because this runs inside pull_day(), one scope down.
-  if (!is.null(d)) {
-    SIDE$startlist[[length(SIDE$startlist) + 1L]] <<- rbindlist(lapply(d$eventTitles, function(t)
-      rbindlist(lapply(t$events, function(e)
-        rbindlist(lapply(e$races, function(rc)
-          rbindlist(lapply(rc$startList %||% list(), function(s) data.table(
-            day = day, event_title = t$eventTitle %||% NA_character_,
-            race_code = t$rankingCategory %||% NA_character_,
-            event = e$event %||% NA_character_,
-            wa_event_id = as.character(e$eventId %||% NA),
-            round = rc$race %||% NA_character_,
-            race_id = as.character(rc$raceId %||% NA),
-            race_number = as.character(rc$raceNumber %||% NA),
-            order = as.character(s$order %||% NA),
-            bib = as.character(s$bib %||% NA),
-            pb = as.character(s$pb %||% NA),
-            sb = as.character(s$sb %||% NA),
-            athlete_hash = s$competitor$id %||% NA_character_,
-            athlete_name = s$competitor$name %||% NA_character_,
-            url_slug = s$competitor$urlSlug %||% NA_character_,
-            birth_date = s$competitor$birthDate %||% NA_character_,
-            country = s$competitor$country %||% NA_character_
-          )), fill = TRUE)), fill = TRUE)), fill = TRUE)), fill = TRUE)
-
-    SIDE$summary[[length(SIDE$summary) + 1L]] <<- rbindlist(lapply(d$eventTitles, function(t)
-      rbindlist(lapply(t$events, function(e)
-        rbindlist(lapply(e$summary %||% list(), function(s) data.table(
-          day = day, event_title = t$eventTitle %||% NA_character_,
-          race_code = t$rankingCategory %||% NA_character_,
-          event = e$event %||% NA_character_,
-          wa_event_id = as.character(e$eventId %||% NA),
-          place_in_race = as.character(s$placeInRace %||% NA),
-          place_in_round = as.character(s$placeInRound %||% NA),
-          race_number = as.character(s$raceNumber %||% NA),
-          mark_string = s$mark %||% NA_character_,
-          nationality = s$nationality %||% NA_character_,
-          points = as.character(s$points %||% NA),
-          records = s$records %||% NA_character_,
-          wind = as.character(s$wind %||% NA),
-          athlete_hash = s$competitor$id %||% NA_character_,
-          athlete_name = s$competitor$name %||% NA_character_,
-          url_slug = s$competitor$urlSlug %||% NA_character_,
-          birth_date = s$competitor$birthDate %||% NA_character_,
-          iaaf_id = as.character(s$competitor$iaafId %||% NA)
-        )), fill = TRUE)), fill = TRUE)), fill = TRUE)
-  }
-  if (is.null(d)) return(NULL)
-  rbindlist(lapply(d$eventTitles, function(t)
-    rbindlist(lapply(t$events, function(e)
-      rbindlist(lapply(e$races, function(rc)
-        # EVERY field, at every level of the nesting, carried through. Nothing
-        # is judged here -- judging happens downstream where it can be undone.
-        # Competition-level values repeat on every row, which is redundant on
-        # disk and free in parquet, and means a single meet file is
-        # self-describing rather than needing its metadata looked up elsewhere.
-        rbindlist(lapply(rc$results, function(x) data.table(
-          # --- competition level (constant per meet) ---
-          comp_name     = d$competition$name %||% NA_character_,
-          comp_venue    = d$competition$venue %||% NA_character_,
-          comp_start    = d$competition$startDate %||% NA_character_,
-          comp_end      = d$competition$endDate %||% NA_character_,
-          comp_daterange = d$competition$dateRange %||% NA_character_,
-          meet_code = d$competition$rankingCategory %||% NA_character_,
-          # --- event-title level ---
-          day           = day,
-          event_title   = t$eventTitle %||% NA_character_,
-          # THE TIER. Per eventTitle, not per meet, because it genuinely varies
-          # within one meet. Named `race_code` to match championship_results.rds's
-          # own column so the append needs no translation.
-          race_code          = t$rankingCategory %||% NA_character_,
-          # --- event level ---
-          event         = e$event %||% NA_character_,
-          wa_event_id   = as.character(e$eventId %||% NA),
-          gender        = e$gender %||% NA_character_,
-          is_relay      = e$isRelay %||% NA,
-          # Disambiguates a null wind: "not measured for this event" vs "no
-          # reading for this result". wind is the most-empty column in the
-          # corpus at 72.3% NA and these two say which kind of empty it is.
-          per_result_wind = e$perResultWind %||% NA,
-          with_wind     = e$withWind %||% NA,
-          # --- race level ---
-          round         = rc$race %||% NA_character_,
-          race_id       = as.character(rc$raceId %||% NA),
-          race_number   = as.character(rc$raceNumber %||% NA),
-          date          = rc$date %||% NA_character_,
-          # The meet-day's calendar date from options.days. rc$date is NULL on
-          # some meets (all of Budapest), and this is the only other place the
-          # real date exists.
-          day_date      = mget(as.character(day), envir = DAY_DATES,
-                               ifnotfound = list(NA_character_))[[1]],
-          race_wind     = as.character(rc$wind %||% NA),
-          # --- result level ---
-          result_id     = x$id %||% NA_character_,
-          # CORRECTION to an earlier guess of mine: `remark` is NOT the DNF/DQ
-          # reason. Measured on Budapest, which has 11 non-finishers: remark is
-          # NA on all 439 rows, while `mark_string` carries "DNF", "DQ", "NM"
-          # and "DNS" directly. So the no-mark signal calibrate() wants is in
-          # the mark, not here. Kept anyway -- it costs nothing and an empty
-          # field that is captured can be checked later, whereas one that is
-          # dropped cannot.
-          remark        = x$remark %||% NA_character_,
-          mark_string   = x$mark %||% NA_character_,
-          nationality   = x$nationality %||% NA_character_,
-          place_raw     = x$place %||% NA_character_,
-          points        = as.character(x$points %||% NA),
-          qualified     = x$qualified %||% NA,
-          records       = x$records %||% NA_character_,
-          wind          = as.character(x$wind %||% NA),
-          # --- competitor level ---
-          athlete_hash  = x$competitor$id %||% NA_character_,
-          athlete_name  = x$competitor$name %||% NA_character_,
-          url_slug      = x$competitor$urlSlug %||% NA_character_,
-          birth_date    = x$competitor$birthDate %||% NA_character_,
-          # The legacy numeric id, useful for crosswalking to older sources.
-          iaaf_id       = as.character(x$competitor$iaafId %||% NA),
-          has_profile   = x$competitor$hasProfile %||% NA,
-          # RELAY COMPOSITION. 32 entries on Budapest day 1, 0 on Brussels --
-          # it populates only for relay events, which citius currently drops
-          # entirely (citius#1). Collapsed to delimited strings rather than a
-          # list-column so the table stays rectangular and survives a parquet
-          # write; splitting on "|" recovers the members. Captured now because
-          # a re-harvest to get it later is exactly the cost the capture-
-          # everything rule exists to avoid.
-          team_member_ids = paste(vapply(x$competitor$teamMembers %||% list(),
-            function(tm) as.character(tm$id %||% NA), character(1)), collapse = "|"),
-          team_member_names = paste(vapply(x$competitor$teamMembers %||% list(),
-            function(tm) as.character(tm$name %||% NA), character(1)), collapse = "|")
-        )), fill = TRUE)), fill = TRUE)), fill = TRUE)), fill = TRUE)
-}
-
-# Accumulators for the two sibling branches, filled inside pull_day().
-# Set by pull_day() when the API returns a GraphQL `errors` array. Kept so the
-# final message can say SERVER FAULT rather than "no results" -- see pull_day().
-GQL_ERR <- new.env(parent = emptyenv())
-GQL_ERR$type <- NA_character_; GQL_ERR$msg <- NA_character_
-
-SIDE <- new.env(parent = emptyenv())
-SIDE$startlist <- list(); SIDE$summary <- list()
-
 cli_h2("Harvest")
+src <- athletics_calendar_results(COMP)
+# A partly read meet must not be staged: nothing downstream can tell it from a
+# whole one.
+if (!isTRUE(attr(src, "fetch_ok"))) {
+  cli_abort("Competition {COMP}: results could not be read in full ({attr(src, 'fetch_reason') %||% 'no reason given'}).")
+}
+# backfill_harvest.R looks for "returned no results on days" in the log to mark
+# a meet as empty rather than failed. Keep those words.
+if (!nrow(src)) cli_abort("Competition {COMP} returned no results on days: any.")
 
-# ASK WHICH DAYS EXIST rather than brute-forcing a range. The API's
-# `options.days` lists them with dates -- Budapest returns exactly 3 (11, 12,
-# 13 Sep). Without this, CITIUS_DAYS defaults to 1..8 and every day past the
-# end of the meet is a wasted request; the mirror route's equivalent produced
-# "12 day-page fetches failed for competition 7212925", which reads like an
-# outage and is really just asking for days that were never going to exist.
-#
-# Falls back to CITIUS_DAYS if the probe fails, so a schema change degrades to
-# the old behaviour rather than harvesting nothing.
-DAY_DATES <- new.env(parent = emptyenv())   # day -> "11 SEP 2026"
-DAYS <- local({
-  probe <- tryCatch({
-    r <- request(ep$url) |>
-      req_headers(accept = "*/*", `content-type` = "application/json",
-                  `x-api-key` = ep$key, `x-amz-user-agent` = "aws-amplify/3.0.7") |>
-      req_body_json(list(query = sprintf(
-        'query{getCalendarCompetitionResults(competitionId:%d,day:1){options{days{day date}}}}', COMP))) |>
-      req_timeout(60) |> req_error(is_error = function(x) FALSE) |> req_perform()
-    resp_body_json(r)$data$getCalendarCompetitionResults$options$days
-  }, error = function(e) NULL)
-  d <- suppressWarnings(as.integer(unlist(lapply(probe, function(x) x$day))))
-  d <- d[is.finite(d)]
-  if (length(d)) {
-    # Keep the day -> date mapping. WA returns a NULL `race.date` on some meets
-    # (Budapest: every race), so this is the only place the actual calendar
-    # date of a day is available. Without it `date` lands 100% NA downstream.
-    for (x in probe) if (!is.null(x$day)) assign(as.character(x$day), x$date %||% NA_character_, envir = DAY_DATES)
-    cli_alert_info("Meet runs {length(d)} day{?s}: {.val {vapply(probe, function(x) x$date %||% '?', character(1))}}")
-    sort(unique(d))
-  } else {
-    cli_alert_warning("Could not read {.field options.days}; falling back to {.envvar CITIUS_DAYS}.")
-    DAYS
+blank_na <- function(x) { x <- as.character(x); x[!is.na(x) & !nzchar(trimws(x))] <- NA_character_; x }
+
+# --- tier -----------------------------------------------------------------------
+CODES <- c("OW", "GW", "GL", "DF", "A", "B", "C", "D", "E", "F")
+HEAD_RE <- sprintf("^(.*) - (%s)$", paste(CODES, collapse = "|"))
+heading <- blank_na(src$group_heading)
+has_code <- !is.na(heading) & grepl(HEAD_RE, heading)
+event_title  <- ifelse(has_code, sub(HEAD_RE, "\\1", heading), heading)
+heading_code <- ifelse(has_code, sub(HEAD_RE, "\\2", heading), NA_character_)
+
+# One row per (day, event, title, tier) from the mirror. A day that fails is
+# reported; whether it matters is decided by the coverage check below.
+mirror_codes <- function(comp, days) {
+  rows <- list()
+  for (d in days) {
+    ev <- tryCatch(
+      citius_get_json(paste0(athletics_base_url(), "/competitions/", comp, "/results?day=", d))$events,
+      error = function(e) { cli_alert_warning("mirror day {d}: {conditionMessage(e)}"); NULL })
+    for (e in ev) rows[[length(rows) + 1L]] <- data.table(
+      day = as.integer(d), wa_event_id = as.character(e$eventId %||% NA),
+      event_title = blank_na(e$eventName %||% NA), code = blank_na(e$category %||% NA))
   }
-})
-
-res <- rbindlist(lapply(DAYS, pull_day), fill = TRUE)
-if (!nrow(res)) {
-  # Name which of the two it is. They are not the same problem: an empty meet
-  # is a data fact, a resolver crash is WA's bug and is not fixable by us.
-  if (!is.na(GQL_ERR$msg)) cli_abort(c(
-    "Competition {COMP}: the WA API errored rather than returning no results.",
-    "x" = "{GQL_ERR$type}: {GQL_ERR$msg}",
-    "i" = "Server-side fault, identical for every day and with no day argument. Not harvestable by retrying; record it as known-unfixable rather than re-queuing it."))
-  cli_abort("Competition {COMP} returned no results on days {.val {DAYS}}.")
+  out <- if (length(rows)) unique(rbindlist(rows)) else
+    data.table(day = integer(), wa_event_id = character(), event_title = character(), code = character())
+  out[!is.na(code)]
 }
 
-# --- keys the scorer needs ----------------------------------------------------
-# The `competitor.id` the API returns is an opaque hash, NOT the numeric World
-# Athletics id our prediction cards are keyed on. The numeric id is the trailing
-# number of the url slug ("united-states/chris-bailey-14850487"). Joining on the
-# hash would match 0 of N finalists, which `score_meet.R` is explicitly built to
-# catch -- but only after it has wasted a run.
-res[, athlete_id := sub(".*-(\\d+)$", "\\1", url_slug)]
-res[!grepl("^\\d+$", athlete_id), athlete_id := NA_character_]
-# Some slugs zero-pad the id ("...-014164603"); every other source writes
-# "14164603", so the padded form split 6,427 athletes in two (2026-11-10).
-res[, athlete_id := sub("^0+(?=[0-9])", "", athlete_id, perl = TRUE)]
-res[, place := suppressWarnings(as.integer(sub("\\.$", "", place_raw)))]
+ids <- data.table(i = seq_len(nrow(src)), day = src$day,
+                  wa_event_id = as.character(src$event_id), event_title = event_title)
+mirror <- data.table()
+race_code <- heading_code
+if (anyNA(race_code)) {
+  mirror <- mirror_codes(COMP, sort(unique(src$day[is.na(race_code)])))
+  # Used only where the mirror gives ONE tier for that day, event and title;
+  # two tiers means it cannot say which, and that stays blank.
+  one <- mirror[, .(n = uniqueN(code), code = code[1]), by = .(day, wa_event_id, event_title)][n == 1L]
+  got <- one[ids, on = .(day, wa_event_id, event_title)]$code
+  race_code <- ifelse(is.na(race_code), got, race_code)
+}
+n_code <- sum(!is.na(race_code))
+cli_alert_info("race_code: {sum(!is.na(heading_code))} row{?s} from the page heading, {n_code - sum(!is.na(heading_code))} from the mirror, {nrow(src) - n_code} unknown.")
+if (n_code < nrow(src)) {
+  msg <- "Competition {COMP}: no tier (race_code) for {nrow(src) - n_code} of {nrow(src)} row{?s}."
+  if (!ALLOW_NO_CODE) cli_abort(c(msg,
+    i = "Not staged, so the next run tries again. Set {.envvar CITIUS_ALLOW_NO_RACE_CODE}=1 to stage it without."))
+  cli_alert_danger(msg)
+}
+
+# --- keys the scorer needs ------------------------------------------------------
+# The page prints rounds in capitals ("SEMIFINAL - HEAT"). Everything already
+# stored has "Semifinal - Heat", and some readers match it case-sensitively.
+round_name <- gsub("\\b([a-z])", "\\U\\1", tolower(src$round_label), perl = TRUE)
+race_number <- blank_na(src$heat_number)
+race_number[is.na(race_number)] <- "0"    # what the old route sent for a single race
+
+# Events whose wind is measured. The old feed flagged these itself; the merge
+# uses the flag to tell "a batch of marathons" from "the wind column broke", so
+# it must not be derived from whether a wind arrived.
+WINDY <- "^(60|100|150|200) Metres|^(60|100|110)(m| Metres) Hurdles|^Long Jump|^Triple Jump|^Decathlon|^Heptathlon"
+
+# For an athlete known only by birth YEAR the page sends 1 January, with nothing
+# to say so (102 of 549 athletes on six meets, 2026-12-22; the old route sent
+# "1992" for them, which the mapper left blank). A made-up birthday would give a
+# wrong age, so 1 January is treated as year-only. That also blanks the few
+# really born that day (4 of the 549); birth_date_raw keeps what was sent.
+jan1 <- format(src$birthdate, "%m-%d") %in% "01-01"
+
+res <- data.table(
+  comp_name = src$comp_name, comp_venue = src$venue,
+  comp_start = as.character(src$comp_start), comp_end = as.character(src$comp_end),
+  comp_daterange = NA_character_, meet_code = blank_na(Sys.getenv("CITIUS_MEET_CODE", "")),
+  day = src$day, event_title = event_title, race_code = race_code,
+  event = src$discipline_name, wa_event_id = as.character(src$event_id),
+  gender = src$sex_code, is_relay = src$is_relay,
+  per_result_wind = NA, with_wind = grepl(WINDY, src$event_name),
+  round = round_name, race_id = NA_character_, race_number = race_number,
+  date = as.character(src$race_date), day_date = as.character(src$race_date),
+  race_wind = src$unit_wind, result_id = NA_character_, remark = NA_character_,
+  mark_string = src$mark, nationality = src$nationality, place_raw = src$place,
+  points = src$points, qualified = src$qualified %in% c("Q", "q", "qR", "qJ", "qD"),
+  qualified_code = src$qualified, records = src$records,
+  # Holds the race's wind on the track and the athlete's own in the jumps. The
+  # old route left track wind in race_wind only, so every sprint it staged was
+  # marked wind-legal by the mapper.
+  wind = suppressWarnings(as.numeric(src$wind)),
+  athlete_hash = NA_character_, athlete_name = src$athlete_name,
+  url_slug = sub("/+$", "", sub("^.*/athletes/", "", src$athlete_url)),
+  birth_date = fifelse(jan1, NA_character_, as.character(src$birthdate)),
+  birth_date_raw = as.character(src$birthdate), birth_date_jan1 = jan1, birth_year = src$birth_year,
+  iaaf_id = NA_character_, has_profile = NA, relay_members = src$relay_members,
+  result_numeric = src$result_numeric, race_ref = src$race_ref,
+  athlete_id = as.character(src$athlete_id),
+  place = suppressWarnings(as.integer(sub("\\.$", "", src$place)))
+)
 
 # `event_id` MUST be the registry id ("AT-400Metres-M"), not WA's numeric event
-# id, because that is what the prediction cards are keyed on. Derived with the
-# package's own `match_event()` rather than a lookup written here -- a second
-# mapping would drift from the one the model was trained through, and the
-# failure is silent: the scorer just reports "no predicted final is complete".
+# id, because that is what the prediction cards are keyed on.
 res[, discipline := sub("^(Men's|Women's|Mixed) ", "", event)]
 res[, event_id := match_event(discipline, gender)]
-res[, race_key := paste(COMP, wa_event_id, round, race_number, sep = "|")]
+# Day and title are in the key because the old one (event, round, number) put
+# Brussels 2026's Diamond League, U18 and promotional men's 100m in one "race".
+# The title is without its tier: one race can be split over a DF and a GW
+# heading and must stay one race. If the page lists two races that still look
+# the same, its own race reference separates them.
+res[, race_key := paste(COMP, wa_event_id, round, race_number, day, fcoalesce(event_title, ""), sep = "|")]
+res[, .n := uniqueN(race_ref), by = .(race_key, race_code)]
+res[, .n := max(.n), by = race_key]
+res[.n > 1L, race_key := paste(race_key, race_ref, sep = "|")]
+res[, .n := NULL]
 res[, competition_id := COMP]
-res[, wind := suppressWarnings(as.numeric(wind))]
 
-# `mark` numeric, parsed from the string with the package's own parser.
-# The API's results payload has no `performanceValue`, so unlike the mirror
-# route there is NO numeric fallback when a string fails to parse -- which is
-# why the parse rate is asserted below rather than printed and passed over.
 res[, mark := parse_mark(mark_string)]
 placed <- res[!is.na(place)]
 parse_rate <- if (nrow(placed)) mean(!is.na(placed$mark)) else 1
@@ -371,21 +183,19 @@ if (nrow(unmapped)) {
   print(unmapped)
 }
 
-n_id <- sum(!is.na(res$athlete_id))
-cli_alert_info("{nrow(res)} row{?s}, {uniqueN(res$event)} event{?s}, {uniqueN(res$race_id)} race{?s}, day{?s} {.val {sort(unique(res$day))}}.")
-cli_alert_info("Numeric athlete id recovered for {n_id} of {nrow(res)} ({round(100*n_id/nrow(res))}%).")
-if (n_id < 0.9 * nrow(res)) {
-  cli_alert_danger("Under 90% of rows have a numeric id - the slug format has changed.")
+indiv <- res[!(is_relay %in% TRUE)]    # relay teams never carry an athlete id
+n_id <- sum(!is.na(indiv$athlete_id))
+cli_alert_info("{nrow(res)} row{?s}, {uniqueN(res$event)} event{?s}, {uniqueN(res$race_key)} race{?s}, day{?s} {.val {sort(unique(res$day))}}.")
+cli_alert_info("Athlete id present for {n_id} of {nrow(indiv)} individual row{?s}.")
+if (n_id < 0.9 * nrow(indiv)) {
+  cli_alert_danger("Under 90% of individual rows have an athlete id - the page has changed.")
 }
 print(res[, .N, by = round][order(-N)])
 
 out <- here::here("citiusdata", "data", paste0(MEET, "_raw_results.rds"))
 
-# harvest_meets_batch.R treats a meet as DONE once <meet>_raw_results.rds exists,
-# so that file must be the LAST thing written and must never be half-written: a
-# run killed mid-write used to leave a truncated results file (or one without its
-# two sibling files) that a re-run then skipped as finished. Each file goes to a
-# temp name and is renamed into place, siblings first, results last.
+# harvest_meets_batch.R treats a meet as DONE once this file exists, so it must
+# never be half-written: write to a temp name, then rename into place.
 save_rds_atomic <- function(x, f) {
   tmp <- paste0(f, ".tmp")
   saveRDS(x, tmp)
@@ -395,26 +205,6 @@ save_rds_atomic <- function(x, f) {
   }
   invisible(f)
 }
-
-# THE TWO SIBLING BRANCHES, written whether or not they have rows.
-#
-# An empty file is the point, not a waste: it records that we ASKED and the
-# meet had none, which is different from never having looked. A completed meet
-# has no start list because the start list is pre-race -- writing the empty
-# file is what lets a later reader tell that apart from a harvest that simply
-# ignored the branch, which is what every version of this script before
-# 2026-09-14 did.
-for (nm in c("startlist", "summary")) {
-  tbl <- rbindlist(SIDE[[nm]], fill = TRUE)
-  f <- sub("_raw_results\\.rds$", sprintf("_raw_%s.rds", nm), out)
-  save_rds_atomic(tbl, f)
-  if (nrow(tbl)) {
-    cli_alert_success("Wrote {.file {basename(f)}} ({nrow(tbl)} rows).")
-  } else {
-    cli_alert_info("Wrote {.file {basename(f)}} (0 rows -- WA returned none for this meet).")
-  }
-}
-
 save_rds_atomic(res, out)
 cli_alert_success("Wrote {.file {basename(out)}} ({nrow(res)} rows).")
 cli_alert_info("Score it: {.code CITIUS_MEET={MEET} CITIUS_RESULTS_CACHE={out} Rscript citiusdata/scripts/score_meet.R}")

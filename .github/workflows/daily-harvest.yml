@@ -19,13 +19,9 @@ name: Daily harvest
 # "Budapest is fetched and waiting", so the append is one step rather than a
 # discovery-and-harvest session.
 #
-# NO SECRET IS REQUIRED, which is the reason this can be scheduled at all. The
-# World Athletics edge and client key rotate without notice -- 4881 retired
-# 2026-09-09, 4883 gone by 09-12, 4888 then, 4892 by 09-14 -- but neither is
-# secret: both are compiled into the public Next.js bundle every visitor
-# downloads. discover_wa_endpoint.R reads them fresh each run. A stored
-# CITIUS_WA_GRAPHQL_KEY was always going to be wrong within days, which is why
-# the existing one is stale and should be deleted.
+# NO SECRET IS REQUIRED, which is the reason this can be scheduled at all: the
+# calendar and the results come from World Athletics' public pages through
+# citius, and the tier of some events from the community mirror.
 #
 # COST: measured locally at 18 seconds for two meets, plus the corpus and
 # catalogue downloads and one WA calendar fetch. Cheap enough to run daily
