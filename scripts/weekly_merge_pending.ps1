@@ -9,7 +9,10 @@
 # skip in a row is a FAIL, exit 1), when:
 #   - a backtest or arm is running: the merge changes the corpus every backtest reads, and
 #     an arm whose data moves mid-run cannot be compared to its control;
-#   - under 7000 MB is free (the corpus build loads ~8M rows);
+#   - under 7000 MB physical free AND under 12000 MB virtual commit headroom
+#     (or under 1500 MB physical free; the corpus build loads ~8M rows, and on a
+#     32 GB desktop with browsers open physical free routinely sits at 2-5 GB while
+#     NVMe commit headroom exceeds 25+ GB);
 #   - another copy of this script or the merge script is already running.
 # A skipped week is caught up the next week: the merge takes every staged meet, not one week's.
 # Each merge writes a ~150 MB time-stamped rollback copy of championship_results.rds
@@ -41,8 +44,18 @@ if ($busy) {
   Skip "running job(s) that read or rebuild the corpus: $((($busy | ForEach-Object { ($_.CommandLine -split '[\\/]')[-1] }) | Select-Object -Unique) -join '; ')"
 }
 $avail = $null
-try { $avail = (Get-Counter '\Memory\Available MBytes' -ErrorAction Stop).CounterSamples.CookedValue } catch { Skip "could not read free memory ($($_.Exception.Message))" }
-if ($avail -lt 7000) { Skip "only $avail MB free (need 7000)" }
+$freeVirt = 0
+try {
+  $avail = [math]::Round((Get-Counter '\Memory\Available MBytes' -ErrorAction Stop).CounterSamples.CookedValue, 0)
+  $osMem = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  $freeVirt = [math]::Round($osMem.FreeVirtualMemory / 1024, 0)
+} catch {
+  Skip "could not read free memory ($($_.Exception.Message))"
+}
+if ($avail -lt 7000 -and -not ($avail -ge 1500 -and $freeVirt -ge 12000)) {
+  Skip "only $avail MB phys / $freeVirt MB virt free (need 7000 MB phys, or >=1500 MB phys + >=12000 MB virt)"
+}
+Say "memory ok: $avail MB phys free, $freeVirt MB virt commit free"
 # Past the checks: this run is not a skip, so the skip streak ends here, whatever happens next.
 Remove-Item $SKIPS -ErrorAction SilentlyContinue
 
