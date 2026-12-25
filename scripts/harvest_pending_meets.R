@@ -30,7 +30,7 @@
 #   CITIUS_HARVEST_MEETS=budapest2026 ...   # force specific meets
 
 suppressMessages({
-  devtools::load_all(here::here("citius"), quiet = TRUE)
+  pkgload::load_all(here::here("citius"), quiet = TRUE)
   library(data.table); library(cli)
 })
 D <- here::here("citiusdata", "data")
@@ -38,6 +38,7 @@ S <- here::here("citiusdata", "scripts")
 TAG <- Sys.getenv("CITIUS_HARVEST_TAG", "pending-harvest")
 REPO <- "peteowen1/citiusdata"
 PUBLISH <- nzchar(Sys.getenv("CITIUS_HARVEST_PUBLISH", ""))
+staged_assets <- NULL
 
 forced <- strsplit(Sys.getenv("CITIUS_HARVEST_MEETS", ""), ",")[[1]]
 forced <- trimws(forced[nzchar(forced)])
@@ -114,15 +115,18 @@ if (length(forced)) {
   # yet re-fetching them every day would re-stage the whole backlog (~118 meets,
   # ~18 min) on each run until someone appends. Skip them, as backfill_harvest.R
   # does. A listing that fails is not fatal: re-fetching is slow but safe.
-  staged_ids <- tryCatch({
-    a <- vb_list_assets(REPO, TAG)$name
-    sub("^meet_([0-9]+)_raw_results\\.rds$", "\\1", grep("^meet_[0-9]+_raw_results\\.rds$", a, value = TRUE))
-  },
-  vb_error_absent = function(e) character(0),
-  error = function(e) {
-    cli_alert_warning("Could not list {TAG} ({conditionMessage(e)}); already-staged meets will be re-fetched.")
-    character(0)
-  })
+  staged_assets <- tryCatch(
+    vb_list_assets(REPO, TAG),
+    vb_error_absent = function(e) data.frame(name = character(0), size = numeric(0), stringsAsFactors = FALSE),
+    error = function(e) {
+      cli_alert_warning("Could not list {TAG} ({conditionMessage(e)}); already-staged meets will be re-fetched.")
+      NULL
+    }
+  )
+  staged_ids <- if (!is.null(staged_assets) && nrow(staged_assets)) {
+    sub("^meet_([0-9]+)_raw_results\\.rds$", "\\1",
+        grep("^meet_[0-9]+_raw_results\\.rds$", staged_assets$name, value = TRUE))
+  } else character(0)
   # EXCEPT recent meets. The calendar gives only start_date, so a multi-day meet
   # can carry has_results after day 1 and be staged part-done; skipping it from
   # then on would leave the append step a truncated file. Meets that started
@@ -197,8 +201,49 @@ if (PUBLISH && length(staged)) {
   # data bus. carry_forward keeps previously staged meets in the manifest
   # instead of a partial run erasing them.
   cli_h2("Publishing to {TAG}")
-  vb_publish(staged, repo = REPO, tag = TAG, carry_forward = TRUE)
-  cli_alert_success("Published {length(staged)} file{?s} to {TAG}.")
+  # Recent meets within REFRESH days are re-fetched every day to catch multi-day
+  # additions, so ~85-96% of staged files are byte-identical to what is already
+  # live on the release. Skip uploading any file whose live release size AND
+  # committed bus_manifest.json sha256 match exactly; fall back to uploading
+  # everything on any listing/manifest error or when forced.
+  to_publish <- staged
+  force_pub <- nzchar(Sys.getenv("CITIUS_HARVEST_FORCE_PUBLISH", "")) || length(forced) > 0L
+  if (!force_pub) {
+    if (is.null(staged_assets)) {
+      staged_assets <- tryCatch(vb_list_assets(REPO, TAG), error = function(e) NULL)
+    }
+    prev_manifest <- tryCatch(vb_read_prev_manifest(REPO, TAG), error = function(e) NULL)
+    if (!is.null(staged_assets) && nrow(staged_assets) &&
+        !is.null(prev_manifest) && !is.null(prev_manifest$assets)) {
+      pa <- prev_manifest$assets
+      prev_sha <- if (is.data.frame(pa) && all(c("name", "sha256") %in% names(pa))) {
+        setNames(as.character(pa$sha256), as.character(pa$name))
+      } else if (is.list(pa) && length(pa)) {
+        setNames(
+          vapply(pa, function(x) if (is.null(x$sha256)) NA_character_ else as.character(x$sha256), character(1)),
+          vapply(pa, function(x) if (is.null(x$name)) "" else as.character(x$name), character(1))
+        )
+      } else character(0)
+      live_size <- setNames(as.numeric(staged_assets$size), as.character(staged_assets$name))
+      unchanged <- vapply(staged, function(f) {
+        nm <- basename(f)
+        if (!nm %in% names(live_size) || !nm %in% names(prev_sha)) return(FALSE)
+        if (is.na(live_size[[nm]]) || !isTRUE(all.equal(as.numeric(file.size(f)), live_size[[nm]]))) return(FALSE)
+        if (is.na(prev_sha[[nm]]) || !nzchar(prev_sha[[nm]])) return(FALSE)
+        identical(vb_sha256(f), prev_sha[[nm]])
+      }, logical(1))
+      to_publish <- staged[!unchanged]
+      if (any(unchanged)) {
+        cli_alert_info("Skipping {sum(unchanged)} of {length(staged)} staged file{?s} unchanged on {TAG} (exact sha256 + size match).")
+      }
+    }
+  }
+  if (length(to_publish)) {
+    vb_publish(to_publish, repo = REPO, tag = TAG, carry_forward = TRUE)
+    cli_alert_success("Published {length(to_publish)} file{?s} to {TAG}.")
+  } else {
+    cli_alert_success("All {length(staged)} staged file{?s} match {TAG} byte-for-byte -- nothing to upload.")
+  }
 } else if (length(staged)) {
   cli_alert_info("Staged locally only. Set {.envvar CITIUS_HARVEST_PUBLISH} to upload.")
 }
