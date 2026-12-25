@@ -33,7 +33,7 @@
 suppressMessages({
   # Once per session: the adapter remembers the page's request id, and
   # reloading the package for every meet of a batch would look it up again.
-  if (!"citius" %in% loadedNamespaces()) devtools::load_all(here::here("citius"), quiet = TRUE)
+  if (!"citius" %in% loadedNamespaces()) pkgload::load_all(here::here("citius"), quiet = TRUE)
   library(data.table)
   library(cli)
 })
