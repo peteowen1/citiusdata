@@ -21,6 +21,7 @@ library(data.table); library(jsonlite); library(arrow)
 source(here::here("citiusdata", "scripts", "_deployed.R"))
 source(here::here("citiusdata", "scripts", "_merge_guards.R"))
 source(here::here("citiusdata", "scripts", "_display_names.R"))
+source(here::here("citiusdata", "scripts", "_p_top8_guard.R"))
 source(here::here("citiusdata", "scripts", "_venue_elevation.R"))
 
 OUT     <- here::here("citiusdata", "data")
@@ -252,6 +253,21 @@ fc <- setDT(read_parquet(locked))
 if (!nrow(fc)) cli::cli_abort("Locked forecast {.file {basename(locked)}} has ZERO rows.")
 fc[, `:=`(athlete_id = as.character(athlete_id), basis = "forecast",
           source_file = basename(locked))]
+# The locked entry-list forecast (2026-07-27T21:39 AEST) was generated 2h20m
+# before citius commit 73ef6a4e fixed the -1e300 foul-sentinel tie in
+# .rank_desc() (citiusdata#67). Remove the exact uniform foul-tie excess in
+# p_top8 without re-simulating the locked pre-Games forecast, then assert every
+# forecast event sums to min(8, field_size).
+if ("p_top8" %in% names(fc)) {
+  fc <- citius_debias_foul_tie_top8(fc)
+  rep_top8 <- attr(fc, "repaired")
+  if (!is.null(rep_top8) && nrow(rep_top8) > 0L) {
+    cli::cli_alert_info(
+      "Debiased foul-tie p_top8 excess on {nrow(rep_top8)} forecast event{?s} (worst sum {round(max(rep_top8$sum_before), 3)} -> 8.000; citiusdata#67)."
+    )
+  }
+  citius_assert_placing_sums(fc, cols = "p_top8")
+}
 
 live_file <- pick_newest("^glasgow2026_live_predictions_.*parquet$")
 lv <- NULL
