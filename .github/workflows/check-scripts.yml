@@ -32,42 +32,20 @@ on:
   pull_request:
     branches: [dev, main]
 
-jobs:
-  parse:
-    name: Every R script parses
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: r-lib/actions/setup-r@v2
-        with:
-          use-public-rspm: true
-      - name: Parse all R scripts
-        shell: Rscript {0}
-        run: |
-          files <- list.files(c("scripts", "R"), pattern = "[.][Rr]$",
-                              full.names = TRUE, recursive = TRUE)
-          # A run that parses zero files is a pass proving nothing - the exact
-          # vacuous-guard failure this repo keeps hitting. 188 scripts today.
-          stopifnot("fewer than 50 R scripts found - check the paths" =
-                      length(files) >= 50)
-          cat(sprintf("parsing %d R scripts\n", length(files)))
-          bad <- character(0)
-          for (f in files) {
-            e <- tryCatch({ parse(f); NULL }, error = function(e) conditionMessage(e))
-            if (!is.null(e)) bad <- c(bad, sprintf("%s\n    %s", f, e))
-          }
-          if (length(bad)) {
-            cat(sprintf("\n%d script(s) FAILED to parse:\n\n", length(bad)))
-            cat(paste(bad, collapse = "\n\n"), "\n")
-            quit(status = 1)
-          }
-          cat(sprintf("all %d scripts parse\n", length(files)))
+concurrency:
+  group: check-scripts-${{ github.ref }}
+  cancel-in-progress: true
 
-  footguns:
-    name: Scan for this repo's known footguns
+jobs:
+  check:
+    name: Parse all R scripts & scan known footguns
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # Run the pure-bash footgun scan FIRST (~1s) before setup-r, so its output
+      # is immediate and we only spin up ONE runner VM per push/PR (cutting billed
+      # GitHub Actions minutes in half vs two separate jobs).
       - name: Report patterns that have bitten before
         shell: bash
         run: |
@@ -122,3 +100,28 @@ jobs:
           echo "Note: this flags the PATTERN, not a confirmed bug. A line already"
           echo "guarded - a max() preceded by an nrow() check, say - still appears"
           echo "here. Read the surrounding lines before changing anything."
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+      - name: Parse all R scripts
+        shell: Rscript {0}
+        run: |
+          files <- list.files(c("scripts", "R"), pattern = "[.][Rr]$",
+                              full.names = TRUE, recursive = TRUE)
+          # A run that parses zero files is a pass proving nothing - the exact
+          # vacuous-guard failure this repo keeps hitting. 188 scripts today.
+          stopifnot("fewer than 50 R scripts found - check the paths" =
+                      length(files) >= 50)
+          cat(sprintf("parsing %d R scripts\n", length(files)))
+          bad <- character(0)
+          for (f in files) {
+            e <- tryCatch({ parse(f); NULL }, error = function(e) conditionMessage(e))
+            if (!is.null(e)) bad <- c(bad, sprintf("%s\n    %s", f, e))
+          }
+          if (length(bad)) {
+            cat(sprintf("\n%d script(s) FAILED to parse:\n\n", length(bad)))
+            cat(paste(bad, collapse = "\n\n"), "\n")
+            quit(status = 1)
+          }
+          cat(sprintf("all %d scripts parse\n", length(files)))
