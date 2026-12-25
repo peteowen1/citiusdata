@@ -209,9 +209,7 @@ if the DB is unavailable, stale, or a table is missing — same discipline
 `build_stores.R` established first. Migration status as of 2026-08-30:
 
 - **Write side**: `merge_referenced.R`, `build_athletics_corpus.R` write to
-  `citius.duckdb` alongside their existing RDS write. `harvest_gap_20260818.R`
-  deliberately not touched — a dated, already-executed one-off, not part of
-  the recurring chain.
+  `citius.duckdb` alongside their existing RDS write.
 - **Shipping path**: all 14 scripts above either already went through
   `deployed_history()`/the Arrow parquet store (9 of them — no change
   needed) or were migrated directly (`predict_glasgow_entries.R`,
@@ -274,14 +272,13 @@ site").
   reference (`race_ref`) and a date for every day; read the roxygen, not
   this line.
 
-**Only the calendar is wired into a routine harvest script**
-(`harvest_pending_meets.R` calls `athletics_calendar_all()` to find meets,
-then fetches results from the wrapper). The other three are not. They were
-used today for a one-off backfill (26 competitions the wrapper couldn't
-serve; 22 recovered and merged into `championship_results.rds`) and proven
-against real data, but `harvest_missing_majors.R`'s keyword sweep is still
-the standing discovery method. Wiring them in as the default is a real,
-separate follow-on decision, not something this work already did.
+**Routine harvest wiring**: `harvest_pending_meets.R` calls
+`athletics_calendar_all()` to find meets and `athletics_calendar_results()`
+(since the Dec 2026 WA site rebuild) to fetch competition results directly.
+The backfill helpers were proven against real data (22 of 26 competitions the
+wrapper couldn't serve recovered and merged into `championship_results.rds`),
+while `harvest_missing_majors.R`'s keyword sweep remains the standing
+discovery method.
 
 ## Known permanent gaps (2026-08-30)
 

@@ -42,7 +42,7 @@ if ($live.Count -gt 0) {
 # ---- the patch must be applied ----------------------------------------------
 $bt = Get-Content "citiusdata\scripts\backtest_athletics.R" -Raw
 if ($bt -notmatch "CITIUS_BT_SEL_SHRINK") {
-  Fail "backtest_athletics.R has no CITIUS_BT_SEL_SHRINK. Run: Rscript citiusdata\scripts\apply_selection_shrinkage_patch.R"
+  Fail "backtest_athletics.R has no CITIUS_BT_SEL_SHRINK support."
 }
 
 # ---- precondition: sigma coverage -------------------------------------------
