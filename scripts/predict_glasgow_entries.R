@@ -26,6 +26,7 @@ GLASGOW_2026 <- 7187518L
 # over-confidence from -0.106 to -0.073.
 # Model inputs come from DEPLOYED, never from literals here. See _deployed.R.
 source(here::here("citiusdata", "scripts", "_deployed.R"))
+source(here::here("citiusdata", "scripts", "_p_top8_guard.R"))
 N_SIMS <- 20000L
 
 # The entry list is resolved to athlete ids by NAME, so the competition harvest
@@ -131,6 +132,8 @@ pred <- merge(pred, info, by = c("athlete_id", "event_id"), all.x = TRUE)
 pred <- merge(pred, citius_events()[, .(event_id, discipline, sex)], by = "event_id")
 pred[, `:=`(generated_at = Sys.time(), field_type = "official_entry_list",
             half_life = DEPLOYED$half_life, config = DEPLOYED$stamp)]
+
+citius_assert_placing_sums(pred)
 
 stamp <- format(Sys.time(), "%Y%m%dT%H%M%S")
 arrow::write_parquet(pred, file.path(OUT, paste0("glasgow2026_entrylist_predictions_", stamp, ".parquet")))
