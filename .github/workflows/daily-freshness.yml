@@ -50,23 +50,18 @@ permissions:
 jobs:
   freshness:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
 
     steps:
-      # Same two-repo layout and .here sentinel as meet-forecast.yml: the
-      # scripts resolve paths as VERSE/citius and VERSE/citiusdata through
-      # here::here(), so a bare checkout would send every path one level deep.
+      # Same workspace layout and .here sentinel as meet-forecast.yml: the
+      # script resolves VERSE/citiusdata through here::here(), so a bare
+      # checkout would send every path one level deep. check_harvest_freshness.R
+      # does not load the citius package, so we do not check out peteowen1/citius
+      # or install its Imports/Suggests (duckdb, chromote, rmarkdown, pandoc).
       - name: Check out citiusdata
         uses: actions/checkout@v4
         with:
           path: citiusdata
-
-      - name: Check out citius
-        uses: actions/checkout@v4
-        with:
-          repository: peteowen1/citius
-          path: citius
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Mark the workspace root for here()
         run: touch .here
@@ -80,12 +75,19 @@ jobs:
       - name: Setup R dependencies
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          working-directory: citius
-          extra-packages: |
+          cache: always
+          cache-version: 2-freshness
+          install-pandoc: false
+          install-quarto: false
+          packages: |
+            any::sessioninfo
             any::here
             any::cli
             any::data.table
             any::arrow
+        # cache: always is load-bearing here: this workflow exits 1 whenever
+        # data is stale (28/30 recent runs), which caused default cache: true
+        # to skip saving the R package cache every single day.
 
       # Only the two files the check reads, not the whole deployed set: this
       # job is meant to be cheap enough to run every day without thinking about
@@ -97,12 +99,16 @@ jobs:
         run: |
           cd citiusdata
           mkdir -p data
-          gh release download corpus-data --repo peteowen1/citiusdata \
+          (gh release download corpus-data --repo peteowen1/citiusdata \
             --pattern athletics_corpus.parquet --dir data --clobber || \
-            echo "::warning::corpus-data release did not yield athletics_corpus.parquet"
-          gh release download catalogue-data --repo peteowen1/citiusdata \
+            echo "::warning::corpus-data release did not yield athletics_corpus.parquet") &
+          pid_corpus=$!
+          (gh release download catalogue-data --repo peteowen1/citiusdata \
             --pattern competition_catalogue.parquet --dir data --clobber || \
-            echo "::warning::catalogue-data release did not yield competition_catalogue.parquet"
+            echo "::warning::catalogue-data release did not yield competition_catalogue.parquet") &
+          pid_cat=$!
+          wait "$pid_corpus"
+          wait "$pid_cat"
           ls -la data/ | head -20
 
       - name: Check freshness
