@@ -134,7 +134,7 @@ if (!QUIET) {
             .(name, status, tier = tier_filter, races = races_scored,
               ctrl = on_prod_calibration,
               gold = round(gold_skill, 4), medal = round(medal_skill, 4),
-              run = format(run_at, "%Y-%m-%d"))][1:min(12, .N)])
+              run = format(run_at, "%Y-%m-%d"))][seq_len(min(12L, .N))])
 
   nj <- reg[status == "UNJUDGED"]
   if (nrow(nj)) {
@@ -142,7 +142,7 @@ if (!QUIET) {
                 if (nrow(nj) == 1) "" else "S"))
     cat("   These ran, produced numbers, and nothing says what was decided.\n")
     cat("   Add a row to citiusdata/model_registry.csv for each.\n")
-    print(nj[, .(name, races = races_scored, run = format(run_at, "%Y-%m-%d"))][1:min(12, .N)])
+    print(nj[, .(name, races = races_scored, run = format(run_at, "%Y-%m-%d"))][seq_len(min(12L, .N))])
   }
 
   orph <- caches[scored == FALSE]
@@ -150,7 +150,7 @@ if (!QUIET) {
     cat(sprintf("\n!! %d CACHE%s WITH NO SCORED RESULT (%.0f MB)\n", nrow(orph),
                 if (nrow(orph) == 1) "" else "S", sum(orph$mb)))
     cat("   Either the arm never finished, or its result is named off-convention.\n")
-    print(orph[order(-mb)][1:min(10, .N), .(cache, n_meets, mb)])
+    print(orph[order(-mb)][seq_len(min(10L, .N)), .(cache, n_meets, mb)])
   }
 
   stale <- setdiff(v$name, reg$name)

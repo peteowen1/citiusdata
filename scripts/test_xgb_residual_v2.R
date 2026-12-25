@@ -68,7 +68,6 @@ x[, n_prior := idx - 1L]
 x <- x[!is.na(prior_mean)]
 say("rows with a recency-weighted prior: ", format(nrow(x), big.mark=","))
 
-ag <- tryCatch(readRDS(file.path(D, "aging.rds")), error = function(e) NULL)
 x[, resid := perf_adj - prior_mean]
 say("baseline residual sd: ", round(100*sd(x$resid), 3), "% of a mark",
     "   (v1's weaker baseline: 3.935%)")

@@ -309,9 +309,9 @@ DEPLOYED <- list(
   #   marks_blend       OFF  withdrawn 2026-09-07: blending with the baseline
   #                          is not a way to beat the baseline. See below.
   #   race_context      ON   changes spread, not centre
-  #   event_params      OFF  fitted per-event half_life, races_half_life,
-  #                          trim_tactical and context_scale. Not promoted;
-  #                          would REPLACE hl_family rather than compose with it.
+  #   event_params      ON   fitted per-event half_life, races_half_life,
+  #                          trim_tactical and context_scale. Promoted 2026-09-09;
+  #                          REPLACES hl_family rather than composing with it.
   # ---------------------------------------------------------------------------
 
   # RACE SHOCK, excess strip with fitted persistence. Built 2026-09-06,
@@ -495,9 +495,9 @@ DEPLOYED <- list(
   # -0.003; concordance flat; all-years concordance +0.58, CI +0.13 to +1.00;
   # DECISIONS 2026-11-10). rating = a*recent + (1-a)*own record, no event-mean
   # pull; recent = refit with half-lives x hr_mult, own record = refit at long_days.
-  # OFF until Pete's go AND the ratings-page availability rule
-  # (docs/plans/ratings-availability-2026-11-10.md): on its own it ranks athletes
-  # unraced for 12 months at the top. Code: citius::apply_record_blend().
+  # LIVE 2026-11-10 alongside the ratings-page availability rule
+  # (docs/plans/ratings-availability-2026-11-10.md); on its own it would rank
+  # athletes unraced for 12 months at the top. Code: citius::apply_record_blend().
   thin_blend = list(
     enabled = TRUE,   # LIVE 2026-11-10 (Pete's go; ITG #1181 on prod; checks: medal sums exact, finals = page top N)
     events = c("AT-800Metres-M", "AT-800Metres-W", "AT-1500Metres-M",
