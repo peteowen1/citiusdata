@@ -209,9 +209,7 @@ if the DB is unavailable, stale, or a table is missing — same discipline
 `build_stores.R` established first. Migration status as of 2026-08-30:
 
 - **Write side**: `merge_referenced.R`, `build_athletics_corpus.R` write to
-  `citius.duckdb` alongside their existing RDS write. `harvest_gap_20260818.R`
-  deliberately not touched — a dated, already-executed one-off, not part of
-  the recurring chain.
+  `citius.duckdb` alongside their existing RDS write.
 - **Shipping path**: all 14 scripts above either already went through
   `deployed_history()`/the Arrow parquet store (9 of them — no change
   needed) or were migrated directly (`predict_glasgow_entries.R`,
@@ -245,15 +243,19 @@ but the discovery method itself had no way to know that without a manual
 check) and had real, measured gaps against the calendar `worldathletics.org`
 itself serves.
 
-Four new `citius` functions, all fetching data embedded in
-`worldathletics.org`'s own server-rendered pages (`window.__NEXT_DATA__`),
-confirmed fetchable via plain `httr2`, no browser needed:
+Four `citius` functions, all first-party and fetchable via plain `httr2`,
+no browser needed. **World Athletics rebuilt its site about 2026-12-15** and
+the `window.__NEXT_DATA__` block these were built on is gone; all were
+rewritten on 2026-12-19/20. Where each reads now, and the traps in each, is
+in `citiusverse/docs/reference/harvesting.md` ("World Athletics rebuilt its
+site").
 
 - `athletics_calendar()` / `athletics_calendar_all()` — a real,
   date-range-queryable, paginated competition list (39,290 measured
   2026-08-30, spanning recorded history through scheduled future events).
-- `athletics_athlete_official_profile()` — authoritative registered name/
-  birthdate/country by `athlete_id`, sidestepping name-string guessing
+- `athletics_athlete_official_profile()`: authoritative registered name,
+  birthdate, country code and sex by `athlete_id` (the country's full name
+  and the secondary id are no longer sent), sidestepping name-string guessing
   (the corpus stores "Armand Duplantis", not "Mondo Duplantis"; "Sydney
   Mclaughlin", not "McLaughlin" — a name-grep sanity check missed both
   before this existed).
@@ -266,13 +268,17 @@ confirmed fetchable via plain `httr2`, no browser needed:
   replacement** — its own roxygen `@section` documents real, irreducible
   gaps (no `race_key` equivalent, no structured discipline/venue split, none
   of this package's derived columns, race-level dates frequently missing).
+  Some of that list predates the 2026-12 rewrite, which added a per-race
+  reference (`race_ref`) and a date for every day; read the roxygen, not
+  this line.
 
-**None of these four are wired into any routine harvest script.** They were
-used today for a one-off backfill (26 competitions the wrapper couldn't
-serve; 22 recovered and merged into `championship_results.rds`) and proven
-against real data, but `harvest_missing_majors.R`'s keyword sweep is still
-the standing discovery method. Wiring them in as the default is a real,
-separate follow-on decision, not something this work already did.
+**Routine harvest wiring**: `harvest_pending_meets.R` calls
+`athletics_calendar_all()` to find meets and `athletics_calendar_results()`
+(since the Dec 2026 WA site rebuild) to fetch competition results directly.
+The backfill helpers were proven against real data (22 of 26 competitions the
+wrapper couldn't serve recovered and merged into `championship_results.rds`),
+while `harvest_missing_majors.R`'s keyword sweep remains the standing
+discovery method.
 
 ## Known permanent gaps (2026-08-30)
 

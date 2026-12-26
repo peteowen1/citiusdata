@@ -94,6 +94,16 @@ ev <- pre[, .(n = .N, psum = sum(p_gold), top = max(p_gold)), by = event_id]
 say(all(ev$n >= 3), sprintf("smallest field %d (%s)", min(ev$n), ev[which.min(n)]$event_id))
 say(all(abs(ev$psum - 1) < 0.02), sprintf("gold probabilities sum to 1 (worst deviation %.4f)",
                                           max(abs(ev$psum - 1))))
+if ("p_medal" %in% names(pre)) {
+  ev_m <- pre[, .(dev = abs(sum(p_medal) - min(3, .N))), by = event_id]
+  say(all(ev_m$dev < 0.02), sprintf("medal probabilities sum to min(3, n) (worst deviation %.4f)",
+                                    max(ev_m$dev)))
+}
+if ("p_top8" %in% names(pre)) {
+  ev_8 <- pre[, .(dev = abs(sum(p_top8) - min(8, .N))), by = event_id]
+  say(all(ev_8$dev < 0.02), sprintf("top-8 probabilities sum to min(8, n) (worst deviation %.4f)",
+                                    max(ev_8$dev)))
+}
 say(all(ev$top < 0.99), sprintf("no event is a certainty (max favourite %.3f in %s)",
                                 max(ev$top), ev[which.max(top)]$event_id))
 

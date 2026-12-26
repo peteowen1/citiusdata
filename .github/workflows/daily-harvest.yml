@@ -19,13 +19,9 @@ name: Daily harvest
 # "Budapest is fetched and waiting", so the append is one step rather than a
 # discovery-and-harvest session.
 #
-# NO SECRET IS REQUIRED, which is the reason this can be scheduled at all. The
-# World Athletics edge and client key rotate without notice -- 4881 retired
-# 2026-09-09, 4883 gone by 09-12, 4888 then, 4892 by 09-14 -- but neither is
-# secret: both are compiled into the public Next.js bundle every visitor
-# downloads. discover_wa_endpoint.R reads them fresh each run. A stored
-# CITIUS_WA_GRAPHQL_KEY was always going to be wrong within days, which is why
-# the existing one is stale and should be deleted.
+# NO SECRET IS REQUIRED, which is the reason this can be scheduled at all: the
+# calendar and the results come from World Athletics' public pages through
+# citius, and the tier of some events from the community mirror.
 #
 # COST: measured locally at 18 seconds for two meets, plus the corpus and
 # catalogue downloads and one WA calendar fetch. Cheap enough to run daily
@@ -88,8 +84,13 @@ jobs:
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: citius
+          dependencies: '"hard"'
+          cache: always
+          cache-version: 2-harvest
+          install-pandoc: false
+          install-quarto: false
           extra-packages: |
-            any::devtools
+            any::pkgload
             any::here
             any::cli
             any::data.table
@@ -99,10 +100,12 @@ jobs:
             any::withr
             any::piggyback
             any::digest
-        # withr because harvest_pending_meets.R sets CITIUS_COMP/CITIUS_MEET per
-        # meet through with_envvar; piggyback and digest because vb_publish
-        # needs them when publishing is on. All four are Suggests, not Imports,
-        # so setup-r-dependencies would not otherwise install them.
+            any::gh
+        # pkgload replaces devtools (saving ~60 dev packages) since the harvest
+        # scripts only call load_all(). dependencies: '"hard"' avoids citius's
+        # Suggests (rmarkdown, knitr, ggplot2, mgcv, testthat -> pandoc/cmake);
+        # withr, arrow, piggyback, digest and gh are listed explicitly because
+        # they are Suggests that the harvest/publish path uses at runtime.
 
       # The corpus and the catalogue: together they are the competition ids we
       # already hold. Discovery itself comes from the live WA calendar (see
@@ -117,9 +120,13 @@ jobs:
           cd citiusdata
           mkdir -p data
           gh release download corpus-data --repo peteowen1/citiusdata \
-            --pattern athletics_corpus.parquet --dir data --clobber
+            --pattern athletics_corpus.parquet --dir data --clobber &
+          pid_corpus=$!
           gh release download catalogue-data --repo peteowen1/citiusdata \
-            --pattern competition_catalogue.parquet --dir data --clobber
+            --pattern competition_catalogue.parquet --dir data --clobber &
+          pid_cat=$!
+          wait "$pid_corpus"
+          wait "$pid_cat"
           ls -la data/athletics_corpus.parquet data/competition_catalogue.parquet
 
       - name: Harvest pending meets

@@ -261,7 +261,7 @@ pm <- as.matrix(all_fc[, ..pcols])
 bad_na <- which(!stats::complete.cases(pm))
 if (length(bad_na)) {
   cli::cli_alert_danger("{length(bad_na)} row{?s} carry NA position probabilities:")
-  print(all_fc[bad_na][1:min(10, length(bad_na)),
+  print(all_fc[bad_na][seq_len(min(10L, length(bad_na))),
                        c("meet_id", "event_id", "round", "athlete_id", pcols), with = FALSE])
   cli::cli_abort("NA in pos_1..pos_{K_POS} -- a probability that was never computed must not ship as a forecast.")
 }
@@ -269,8 +269,8 @@ mass <- rowSums(pm)
 over <- which(mass > 1 + 1e-9)
 if (length(over)) {
   cli::cli_alert_danger("{length(over)} row{?s} with position mass above 1:")
-  print(all_fc[over][1:min(10, length(over)),
-                     .(meet_id, event_id, round, athlete_id, mass = mass[over][1:min(10, length(over))])])
+  print(all_fc[over][seq_len(min(10L, length(over))),
+                     .(meet_id, event_id, round, athlete_id, mass = mass[over][seq_len(min(10L, length(over)))])])
   cli::cli_abort("position probabilities sum above 1 -- the simulation's rank distribution is not a distribution.")
 }
 stopifnot("pos_1 must equal p_gold" = isTRUE(all.equal(all_fc$pos_1, all_fc$p_gold)))

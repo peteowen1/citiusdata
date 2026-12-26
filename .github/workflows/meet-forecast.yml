@@ -94,6 +94,11 @@ jobs:
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: citius
+          dependencies: '"hard"'
+          cache: always
+          cache-version: 2-forecast
+          install-pandoc: false
+          install-quarto: false
           extra-packages: |
             any::devtools
             any::here
@@ -103,6 +108,10 @@ jobs:
             any::prettyunits
             any::jsonlite
             any::pdftools
+            any::stringi
+            any::digest
+            any::piggyback
+            any::gh
           needs: |
             devtools
         # pdftools is the one that is easy to miss and fatal: the chain's FIRST
@@ -111,6 +120,9 @@ jobs:
         # setup-r-dependencies would never find it. Without this line an
         # ordinary run dies on script one with "there is no package called
         # 'pdftools'", before anything else is exercised.
+        # dependencies: '"hard"' skips citius Suggests (rmarkdown/knitr/ggplot2/
+        # testthat/pandoc); stringi, digest, piggyback and gh are listed
+        # explicitly because the resolver and export scripts use them at runtime.
 
       # wrangler is how export_athletics_blog.R uploads to R2, and it calls it
       # through system2(), which fails with R's generic "error in running
@@ -148,23 +160,25 @@ jobs:
             --pattern deployed_inputs.json --dir /tmp --clobber
           echo "Manifest:"; cat /tmp/deployed_inputs.json
 
-          FILES=$(jq -r '.files[]' /tmp/deployed_inputs.json)
-          if [ -z "$FILES" ]; then
+          mapfile -t FILE_LIST < <(jq -r '.files[]' /tmp/deployed_inputs.json)
+          if [ "${#FILE_LIST[@]}" -eq 0 ]; then
             echo "::error::deployed_inputs.json names no files — publish_deployed_inputs.R has not run, or ran wrong."
             exit 1
           fi
 
-          for f in $FILES; do
-            gh release download deployed-latest --repo peteowen1/citiusdata \
-              --pattern "$f" --dir data --clobber
+          PATTERNS=()
+          for f in "${FILE_LIST[@]}"; do
+            PATTERNS+=(--pattern "$f")
           done
+          gh release download deployed-latest --repo peteowen1/citiusdata \
+            "${PATTERNS[@]}" --dir data --clobber
 
           echo ""
           # Fail here, named, rather than deep inside the chain: a missing
           # corpus or calibration surfaces as an opaque error several scripts
           # later otherwise, after minutes of compute.
           MISSING=0
-          for f in $FILES; do
+          for f in "${FILE_LIST[@]}"; do
             if [ -f "data/$f" ]; then
               echo "  ok  $f  ($(du -h "data/$f" | cut -f1))"
             else
