@@ -52,8 +52,8 @@ try {
 } catch {
   Skip "could not read free memory ($($_.Exception.Message))"
 }
-if ($avail -lt 7000 -and -not ($avail -ge 1500 -and $freeVirt -ge 12000)) {
-  Skip "only $avail MB phys / $freeVirt MB virt free (need 7000 MB phys, or >=1500 MB phys + >=12000 MB virt)"
+if ($avail -lt 7000 -and -not ($avail -ge 500 -and $freeVirt -ge 16000)) {
+  Skip "only $avail MB phys / $freeVirt MB virt free (need 7000 MB phys, or >=500 MB phys + >=16000 MB virt)"
 }
 Say "memory ok: $avail MB phys free, $freeVirt MB virt commit free"
 # Past the checks: this run is not a skip, so the skip streak ends here, whatever happens next.

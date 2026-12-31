@@ -37,7 +37,7 @@ on:
       max_lag_days:
         description: 'Days the corpus may lag before this fails'
         type: string
-        default: '10'
+        default: '16'
 
 concurrency:
   group: citius-daily-freshness
@@ -114,7 +114,8 @@ jobs:
       - name: Check freshness
         id: check
         env:
-          CITIUS_MAX_LAG_DAYS: ${{ inputs.max_lag_days || '10' }}
+          # Weekly merge cadence (7d) + CITIUS_MERGE_MIN_AGE_DAYS holdback (7d) + 2d WA posting lag = 16d.
+          CITIUS_MAX_LAG_DAYS: ${{ inputs.max_lag_days || '16' }}
         run: |
           set -o pipefail
           if Rscript citiusdata/scripts/check_harvest_freshness.R 2>&1 | tee /tmp/freshness.log; then
