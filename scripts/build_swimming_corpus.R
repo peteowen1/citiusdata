@@ -14,6 +14,7 @@
 # Usage:  Rscript scripts/build_swimming_corpus.R
 VERSE <- here::here()
 suppressMessages({library(citius); library(data.table)})
+source(here::here("citiusdata", "scripts", "_corpus_repairs.R"))
 D <- file.path(VERSE, "citiusdata", "data")
 say <- function(...) cat(sprintf(...), "\n", sep = "")
 
@@ -204,25 +205,30 @@ say("deduped: %s -> %s rows (%s duplicate performance%s removed)",
 all[, c('mark_r', 'richness') := NULL]
 
 # ---- put every mark on a long-course footing -------------------------------
-# 53% of the corpus is short course, which is measurably faster. Leaving the two
-# mixed injects a systematic ~3% error, several times the 0.73% within-athlete
-# spread, and it would land disproportionately on British swimmers because they
-# are the ones with short-course records.
-#
-# The offset applied here is OUR measurement (measure_course_offset.R, 188,603
-# within-athlete pairs), per event, not the conversion the source publishes.
+# 53% of Swim England is short course, AND 100% of World Aquatics arrives with
+# course = NA (mixing 25m World Cups / (25m) champs / ISL with 50m Olympics).
+# clean_swimming_courses() keeps explicit feed tags authoritative, separates
+# SCY and mixed-course meets, uses empirical WR-ceiling + within-swimmer LCM
+# residuals for untagged competitions (so 50m World Cups in 2015/2019/2023 and
+# Icelandic "ISL" meets are NOT corrupted), and applies our exact unclamped
+# per-event offset (measure_course_offset.R, n >= 30; SW-100mIM has no LCM
+# offset and stays unadjusted and flagged).
 all[citius_events(), on = "event_id", orientation := i.orientation]
 all[!is.na(mark) & mark > 0 & !is.na(orientation), perf := to_perf(mark, orientation)]
 off <- setDT(readRDS(file.path(D, "course_offset.rds")))[n >= 30, .(event_id, offset)]
-all[off, on = "event_id", course_offset := i.offset]
-all[, perf_lc := perf]
-adj <- !is.na(all$perf) & all$course %in% c("SCM", "SCY") & !is.na(all$course_offset)
-all[adj, perf_lc := perf - course_offset]
-say("\ncourse-adjusted %s short-course row%s onto a long-course footing",
-    format(sum(adj), big.mark = ","), if (sum(adj) == 1) "" else "s")
+all <- clean_swimming_courses(all, course_offsets = off)
+.sa <- attr(all, "swimming_course_audit")
+say("\ncourse classification (total=%s): exp_scm=%s | name_scm=%s | emp_scm=%s (%s comps) | emp_lcm=%s | scy=%s | uncertain=%s (%s comps) | unresolved_na=%s",
+    format(.sa$n_total, big.mark = ","), format(.sa$n_exp_scm, big.mark = ","),
+    format(.sa$n_name_scm, big.mark = ","), format(.sa$n_emp_scm, big.mark = ","),
+    format(.sa$n_emp_scm_comps, big.mark = ","), format(.sa$n_emp_lcm, big.mark = ","),
+    format(.sa$n_exp_scy + .sa$n_name_scy, big.mark = ","),
+    format(.sa$n_uncertain, big.mark = ","), format(.sa$n_mixed_comps, big.mark = ","),
+    format(.sa$n_unresolved_na, big.mark = ","))
+say("course-adjusted %s short-course row%s onto a long-course footing",
+    format(.sa$n_adjusted, big.mark = ","), if (.sa$n_adjusted == 1L) "" else "s")
 say("  short-course rows with no measured offset (left unadjusted, flagged): %s",
-    format(sum(all$course %in% c("SCM", "SCY") & is.na(all$course_offset)), big.mark = ","))
-all[, course_adjusted := adj]
+    format(.sa$n_scm_no_offset, big.mark = ","))
 
 say("\nby source after dedupe:")
 print(all[, .(rows = .N, people = uniqueN(person_id)), by = source][order(-rows)])

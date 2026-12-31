@@ -28,6 +28,7 @@ suppressMessages({library(citius); library(data.table)})
 # 0, and citius.duckdb silently stopped being updated. Fail before doing 12
 # minutes of work against the wrong build.
 source(here::here("citiusdata", "scripts", "_env.R"))
+source(here::here("citiusdata", "scripts", "_corpus_repairs.R"))
 citius_version_guard(strict = TRUE)
 D <- file.path(VERSE, "citiusdata", "data")
 say <- function(...) cat(sprintf(...), "\n", sep = "")
@@ -144,6 +145,47 @@ say("zero-padded athlete ids: stripping %s row%s (%s id%s)",
 all[.padded, athlete_id := sub("^0+(?=[0-9])", "", athlete_id, perl = TRUE)]
 if (any(grepl("^0[0-9]", all$athlete_id[!is.na(all$athlete_id)])))
   stop("zero-padded athlete_id left after stripping -- check the id shapes.")
+
+# ---- recover event_ids added to citius_events() after harvest time ----------
+# Rows harvested before an event joined citius_events() (3000m, Mile, 60m, 60mH,
+# Half Marathon, 10km Road, Heptathlon, Pentathlon, Weight Throw, ...) still carry
+# event_id = NA (and Heptathlon/Pentathlon/Weight Throw carried backwards-signed
+# perf < 0). Recover BEFORE dedupe and add_race_key() so duplicates collapse and
+# authoritative competition race_keys survive line ~274's NA-event_id wipe.
+all <- recover_missing_event_ids(all, events_tbl = citius::citius_events())
+.er <- attr(all, "event_id_recovery")
+say("event_id recovery: %s rows recovered (%s perf recomputed, %s sign-flipped)",
+    format(.er$n_recovered, big.mark = ","),
+    format(.er$n_perf_recomputed, big.mark = ","),
+    format(.er$n_perf_sign_flipped, big.mark = ","))
+if (nrow(.er$by_discipline)) print(head(.er$by_discipline, 15))
+
+# ---- backfill missing race_code from exact wa_careers per-result category ---
+# Never copies meet_code or meet_tier into race_code (tier-terminology.md).
+# Reads only competition_ids with race_code = NA to keep peak RAM low.
+.wc_path <- file.path(D, "wa_careers.parquet")
+.rc_na_cids <- unique(all[is.na(race_code) & !is.na(competition_id), as.character(competition_id)])
+if (length(.rc_na_cids) && file.exists(.wc_path)) {
+  .wc <- setDT(arrow::read_parquet(
+    .wc_path,
+    col_select = c("athlete_id", "competition_id", "date", "event_id", "discipline", "mark_string", "category")
+  ))
+  .wc <- .wc[!is.na(competition_id) & as.character(competition_id) %chin% .rc_na_cids]
+  all <- backfill_missing_race_codes(all, .wc)
+  .rb <- attr(all, "race_code_backfill")
+  say("race_code backfill (wa_careers): %s / %s NA rows filled (p1=%s, p2=%s, p3=%s, p4=%s; %s still NA)",
+      format(.rb$n_filled_total, big.mark = ","),
+      format(.rb$n_input_na, big.mark = ","),
+      format(.rb$n_pass1_exact, big.mark = ","),
+      format(.rb$n_pass2_ath_event, big.mark = ","),
+      format(.rb$n_pass3_ath_disc, big.mark = ","),
+      format(.rb$n_pass4_race_uniq, big.mark = ","),
+      format(.rb$n_still_na, big.mark = ","))
+  rm(.wc); invisible(gc(verbose = FALSE))
+} else if (length(.rc_na_cids)) {
+  say("race_code backfill skipped: wa_careers.parquet not found (%s competition_id(s) have NA race_code)",
+      format(length(.rc_na_cids), big.mark = ","))
+}
 
 before <- nrow(all)
 all[, mark_r := round(mark, 4)]
