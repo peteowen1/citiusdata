@@ -43,10 +43,10 @@ recover_missing_event_ids <- function(dt, events_tbl = citius::citius_events()) 
                     nzchar(trimws(as.character(dt$discipline))) &
                     nzchar(trimws(as.character(dt$sex))))
   if (!length(na_idx)) {
-    attr(dt, "event_id_recovery") <- list(
+    data.table::setattr(dt, "event_id_recovery", list(
       n_recovered = 0L, n_perf_recomputed = 0L, n_perf_sign_flipped = 0L,
       by_discipline = data.table::data.table(discipline = character(), N = integer())
-    )
+    ))
     return(dt)
   }
 
@@ -56,10 +56,10 @@ recover_missing_event_ids <- function(dt, events_tbl = citius::citius_events()) 
   uniq_pairs <- uniq_pairs[!is.na(.new_eid)]
 
   if (!nrow(uniq_pairs)) {
-    attr(dt, "event_id_recovery") <- list(
+    data.table::setattr(dt, "event_id_recovery", list(
       n_recovered = 0L, n_perf_recomputed = 0L, n_perf_sign_flipped = 0L,
       by_discipline = data.table::data.table(discipline = character(), N = integer())
-    )
+    ))
     return(dt)
   }
 
@@ -99,12 +99,12 @@ recover_missing_event_ids <- function(dt, events_tbl = citius::citius_events()) 
   }
 
   by_disc <- dt[hit_idx, .N, by = discipline][order(-N)]
-  attr(dt, "event_id_recovery") <- list(
+  data.table::setattr(dt, "event_id_recovery", list(
     n_recovered = length(hit_idx),
     n_perf_recomputed = n_perf_recomputed,
     n_perf_sign_flipped = n_perf_sign_flipped,
     by_discipline = by_disc
-  )
+  ))
   dt
 }
 
@@ -122,12 +122,12 @@ backfill_missing_race_codes <- function(dt, wa_careers,
 
   na_idx <- which(is.na(dt$race_code) & !is.na(dt$competition_id) & !is.na(dt$date))
   if (!length(na_idx) || is.null(wa_careers) || !nrow(wa_careers)) {
-    attr(dt, "race_code_backfill") <- list(
+    data.table::setattr(dt, "race_code_backfill", list(
       n_input_na = sum(is.na(dt$race_code)),
       n_pass1_exact = 0L, n_pass2_ath_event = 0L,
       n_pass3_ath_disc = 0L, n_pass4_race_uniq = 0L,
       n_filled_total = 0L, n_still_na = sum(is.na(dt$race_code))
-    )
+    ))
     return(dt)
   }
 
@@ -145,12 +145,12 @@ backfill_missing_race_codes <- function(dt, wa_careers,
   wc_sub[, .cat := trimws(as.character(category))]
   wc_sub <- wc_sub[.cat %chin% valid_codes]
   if (!nrow(wc_sub)) {
-    attr(dt, "race_code_backfill") <- list(
+    data.table::setattr(dt, "race_code_backfill", list(
       n_input_na = sum(is.na(dt$race_code)),
       n_pass1_exact = 0L, n_pass2_ath_event = 0L,
       n_pass3_ath_disc = 0L, n_pass4_race_uniq = 0L,
       n_filled_total = 0L, n_still_na = sum(is.na(dt$race_code))
-    )
+    ))
     return(dt)
   }
 
@@ -233,7 +233,7 @@ backfill_missing_race_codes <- function(dt, wa_careers,
     data.table::set(dt, i = filled$.row, j = "race_code", value = filled$.rc)
   }
 
-  attr(dt, "race_code_backfill") <- list(
+  data.table::setattr(dt, "race_code_backfill", list(
     n_input_na = length(na_idx),
     n_pass1_exact = n1,
     n_pass2_ath_event = n2,
@@ -241,7 +241,7 @@ backfill_missing_race_codes <- function(dt, wa_careers,
     n_pass4_race_uniq = n4,
     n_filled_total = nrow(filled),
     n_still_na = sum(is.na(dt$race_code))
-  )
+  ))
   dt
 }
 
@@ -410,7 +410,7 @@ clean_swimming_courses <- function(dt,
   )]
   if (any(adj)) dt[adj, perf_lc := perf - course_offset]
 
-  attr(dt, "swimming_course_audit") <- list(
+  data.table::setattr(dt, "swimming_course_audit", list(
     n_total = n,
     n_exp_scm = sum(exp_scm),
     n_exp_lcm = sum(exp_lcm),
@@ -426,6 +426,6 @@ clean_swimming_courses <- function(dt,
     n_scm_no_offset = sum(is_scm_vec & !is.finite(dt$course_offset)),
     n_emp_scm_comps = length(emp_scm_cids),
     n_mixed_comps = length(mixed_cids)
-  )
+  ))
   dt
 }

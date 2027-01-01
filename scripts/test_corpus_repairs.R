@@ -222,4 +222,90 @@ stopifnot(
   nrow(sw_out) == nrow(sw_all)
 )
 
+# ---------------------------------------------------------------------------
+# 4. build_athletics_corpus.R parse, memory-copy regression & footgun checks
+# ---------------------------------------------------------------------------
+build_path <- file.path(script_dir, "build_athletics_corpus.R")
+stopifnot(file.exists(build_path))
+invisible(parse(build_path))
+
+build_lines <- readLines(build_path, warn = FALSE)
+code_lines <- build_lines[!grepl("^[[:space:]]*#", build_lines)]
+
+# Memory-copy regression guards (zero retained duplicate full-table copies)
+stopifnot(
+  !any(grepl("parts\\s*<-\\s*list\\(\\)", code_lines)),
+  !any(grepl("parts\\$", code_lines)),
+  !any(grepl("add_race_key\\s*\\(\\s*all\\s*\\[\\s*,\\s*!c\\(", code_lines)),
+  !any(grepl("ks\\s*<-\\s*copy\\(\\s*pl\\s*\\)", code_lines)),
+  !any(grepl("unique\\(\\s*paste\\(\\s*\\.auth_key", code_lines)),
+  !any(grepl("uniqueN\\(\\s*comp\\$race_key\\s*\\)", code_lines[-seq_len(min(which(grepl("rm\\(comp, car\\)", code_lines))))])),
+  any(grepl("rm\\(comp, car\\)", code_lines)),
+  any(grepl("setDTthreads", code_lines)),
+  any(grepl("CITIUS_OUT_DIR", code_lines)),
+  any(grepl("peak_rss_mb", code_lines)),
+  any(grepl("elapsed_s", code_lines))
+)
+
+# Narrow add_race_key() input equivalence & collision-index join equivalence
+rk_test <- data.table(
+  competition_id = c("1", "1", "1", "2", "3", "3"),
+  event_id       = c("AT-100Metres-M", "AT-100Metres-M", "AT-100Metres-M",
+                     "AT-100Metres-M", "AT-200Metres-M", "AT-200Metres-M"),
+  round          = c("H", "H", "H", "F", "F", "F"),
+  date           = as.Date(c("2024-08-01", "2024-08-01", "2024-08-01",
+                             "2024-08-02", "2024-08-03", "2024-08-03")),
+  place          = c(1L, 1L, NA_integer_, 2L, 1L, 2L),
+  race_key       = c("1|ev|1|1", NA_character_, NA_character_, "2|ev|1|1",
+                     NA_character_, NA_character_),
+  extra_col      = letters[seq_len(6L)]
+)
+rk_test[, .auth_key := race_key]
+rk_wide <- citius::add_race_key(rk_test[, !c(".auth_key", "race_key")])$race_key
+rk_thin <- citius::add_race_key(rk_test[, .(competition_id, event_id, round, date)])$race_key
+stopifnot(identical(rk_wide, rk_thin))
+
+rk_test[, .derived := rk_thin]
+rk_grp <- rk_test[!is.na(.auth_key), .(n_sections = uniqueN(.auth_key), sole = .auth_key[1L]), by = .derived]
+rk_test[rk_grp, on = ".derived", `:=`(.n_sections = i.n_sections, .sole = i.sole)]
+.taken_t <- rk_test[!is.na(.auth_key) & !is.na(place), unique(paste(.auth_key, place))]
+rk_test[, .cand := fifelse(is.na(.auth_key) & !is.na(.n_sections) & .n_sections == 1L & !is.na(place),
+                           paste(.sole, place), NA_character_)]
+old_col <- !is.na(rk_test$.cand) & rk_test$.cand %chin% .taken_t
+.cidx <- which(is.na(rk_test$.auth_key) & !is.na(rk_test$.n_sections) &
+                 rk_test$.n_sections == 1L & !is.na(rk_test$place))
+.cand_dt <- rk_test[.cidx, .(.sole, place)]
+.taken_dt <- unique(rk_test[!is.na(.auth_key) & !is.na(place) & (.auth_key %chin% unique(.cand_dt$.sole)),
+                            .(.sole = .auth_key, place = place)])
+.hit <- .taken_dt[.cand_dt, on = c(".sole", "place"), which = TRUE, nomatch = NA_integer_]
+.col_idx <- .cidx[!is.na(.hit)]
+new_col <- rep(FALSE, nrow(rk_test))
+if (length(.col_idx)) new_col[.col_idx] <- TRUE
+stopifnot(identical(old_col, new_col), identical(new_col, c(FALSE, TRUE, FALSE, FALSE, FALSE, FALSE)))
+
+# CI footgun regex scan (mirrors .github/workflows/check-scripts.yml)
+footgun_res <- c(
+  "[[]1:[A-Za-z0-9]",
+  "na[.]rm[[:space:]]*=[[:space:]]*TRUE[^)]*[)][[:space:]]*==[[:space:]]*0",
+  "max[(][^)]*[)][[:space:]]*<=?",
+  "uniqueN[(][^)]*[)][[:space:]]*==[[:space:]]*0"
+)
+for (fchk in c(build_path, file.path(script_dir, "_corpus_repairs.R"),
+               file.path(script_dir, "test_corpus_repairs.R"))) {
+  invisible(parse(fchk))
+  cl <- readLines(fchk, warn = FALSE)
+  cl <- cl[!grepl("^[[:space:]]*#", cl)]
+  # Skip the regex literals themselves when self-scanning test_corpus_repairs.R
+  if (basename(fchk) == "test_corpus_repairs.R") {
+    cl <- cl[!grepl("footgun_res|\"\\[\\[\\]1:|\"na\\[\\.\\]rm|\"max\\[\\(|\"uniqueN\\[\\(", cl)]
+  }
+  for (re in footgun_res) {
+    hits <- grep(re, cl, value = TRUE)
+    if (length(hits)) {
+      stop(sprintf("CI footgun pattern '%s' hit in %s: %s",
+                   re, basename(fchk), paste(hits, collapse = " | ")), call. = FALSE)
+    }
+  }
+}
+
 cat("_corpus_repairs.R: all unit & regression checks passed\n")
