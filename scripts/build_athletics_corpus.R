@@ -27,47 +27,50 @@ suppressMessages({library(citius); library(data.table)})
 # build -- its tryCatch downgraded the failure to a warning, this script exited
 # 0, and citius.duckdb silently stopped being updated. Fail before doing 12
 # minutes of work against the wrong build.
+.t0 <- proc.time()[["elapsed"]]
+data.table::setDTthreads(min(2L, data.table::getDTthreads()))
 source(here::here("citiusdata", "scripts", "_env.R"))
 source(here::here("citiusdata", "scripts", "_corpus_repairs.R"))
 citius_version_guard(strict = TRUE)
 D <- file.path(VERSE, "citiusdata", "data")
 say <- function(...) cat(sprintf(...), "\n", sep = "")
 
-parts <- list()
+.norm_path <- function(x) sub("/+$", "", normalizePath(x, winslash = "/", mustWork = FALSE))
+.out_env <- trimws(Sys.getenv("CITIUS_OUT_DIR", ""))
+OUT_DIR <- if (nzchar(.out_env)) .out_env else D
+.skip_duckdb <- !identical(.norm_path(OUT_DIR), .norm_path(D))
+if (.skip_duckdb) {
+  dir.create(OUT_DIR, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(OUT_DIR))
+    stop(sprintf("Failed to create CITIUS_OUT_DIR: %s", OUT_DIR), call. = FALSE)
+  say("CITIUS_OUT_DIR override active: %s (citius.duckdb update will be skipped)", OUT_DIR)
+}
 
-f <- file.path(D, "championship_results.rds")
-comp <- setDT(readRDS(f))
-comp[, source := "competition"]
-# Same column-name mismatch as the career route's `competition`/`comp_name`
-# below: this route calls it `sex_code`, `keep` asks for `sex`, and the na_for
-# loop fabricated NA for all 4,544,586 rows -- leaving `sex` 52% populated from
-# the career route alone. Verified safe to adopt before renaming: sex_code is
-# 100% populated, uses the same M/W vocabulary, and agrees with the sex already
-# encoded in the -M/-W event_id suffix on 100.00% of the 4,192,328 rows where
-# both are known. 4,433 rows are coded X; they are left as X rather than mapped,
-# so match_event() returns NA for them instead of guessing a sex.
-if ("sex_code" %in% names(comp) && !"sex" %in% names(comp))
-  data.table::setnames(comp, "sex_code", "sex")
-parts$comp <- comp
-say("competition harvest: %s rows | %s athletes | %s competitions",
-    format(nrow(comp), big.mark = ","), format(uniqueN(comp$athlete_id), big.mark = ","),
-    format(uniqueN(comp$competition_id), big.mark = ","))
-
-f <- file.path(D, "athletics_history.rds")
-car <- setDT(readRDS(f))
-car[, source := "career"]
-# The career route calls the meet name `competition`; the competition route
-# calls it `comp_name`. `keep` below asks for `comp_name`, and the na_for loop
-# FABRICATES a column of NA for any name it does not find -- so this one
-# mismatch silently discarded 4,978,201 meet names (100% of the career sweep)
-# and left comp_name 0% populated on every row of the corpus, while
-# `competition` sat there populated and unread. Rename before the union.
-if ("competition" %in% names(car) && !"comp_name" %in% names(car))
-  data.table::setnames(car, "competition", "comp_name")
-parts$car <- car
-say("career sweep:        %s rows | %s athletes | %s..%s",
-    format(nrow(car), big.mark = ","), format(uniqueN(car$athlete_id), big.mark = ","),
-    min(car$date, na.rm = TRUE), max(car$date, na.rm = TRUE))
+.peak_rss_mb <- function() {
+  if (.Platform$OS.type == "windows") {
+    out <- tryCatch(
+      system2("powershell",
+              c("-NoProfile", "-Command",
+                sprintf("(Get-Process -Id %d).PeakWorkingSet64 / 1MB", Sys.getpid())),
+              stdout = TRUE, stderr = FALSE),
+      error = function(e) character(0)
+    )
+    val <- suppressWarnings(as.numeric(trimws(paste(out, collapse = ""))))
+    if (length(val) == 1L && is.finite(val)) return(val)
+  } else if (file.exists("/proc/self/status")) {
+    ln <- grep("^VmHWM:", readLines("/proc/self/status", warn = FALSE), value = TRUE)
+    if (length(ln)) {
+      kb <- suppressWarnings(as.numeric(sub("^VmHWM:\\s*([0-9]+).*", "\\1", ln[1L])))
+      if (is.finite(kb)) return(kb / 1024)
+    }
+  }
+  NA_real_
+}
+.say_mem <- function(stage) {
+  p <- .peak_rss_mb()
+  if (is.finite(p)) say("  [mem] %s: peak_rss_mb=%.1f (elapsed_s=%.1f)",
+                        stage, p, proc.time()[["elapsed"]] - .t0)
+}
 
 # `race_key` is on this list because the competition route's key is the ONLY
 # thing that can separate one heat of a round from another -- it carries the
@@ -92,8 +95,10 @@ na_for <- list(source = NA_character_, athlete_id = NA_character_,
                venue_country = NA_character_, venue_city = NA_character_,
                venue_stadium = NA_character_, age = NA_real_, sex = NA_character_,
                orientation = NA_real_, perf = NA_real_)
-all <- rbindlist(lapply(nm_parts <- names(parts), function(pn) {
-  p <- parts[[pn]]
+
+# Trim and normalize each source table in place so non-`keep` columns are
+# dropped immediately instead of sitting alongside a retained copy during bind.
+prep_part <- function(p, pn) {
   # FABRICATING NA FOR A MISSING COLUMN IS HOW comp_name WAS LOST. The loop
   # below is legitimate -- the two routes genuinely carry different columns and
   # the union needs a common shape -- but its failure mode is indistinguishable
@@ -102,13 +107,80 @@ all <- rbindlist(lapply(nm_parts <- names(parts), function(pn) {
   # nothing downstream can tell. Say out loud what is being invented, so a
   # mismatch is visible in the log instead of surviving to the deployed corpus.
   miss <- setdiff(keep, names(p))
-  if (length(miss))
+  if (length(miss)) {
     say("  [%s] no source column for: %s -- filling with NA", pn, paste(miss, collapse = ", "))
-  for (m in miss) p[[m]] <- na_for[[m]]
-  d <- p[, ..keep]
-  d[, competition_id := as.character(competition_id)]
-  d
-}), fill = TRUE)
+    for (m in miss) set(p, j = m, value = na_for[[m]])
+  }
+  extra <- setdiff(names(p), keep)
+  if (length(extra)) set(p, j = extra, value = NULL)
+  setcolorder(p, keep)
+  if (!is.character(p$competition_id)) {
+    set(p, j = "competition_id", value = as.character(p$competition_id))
+  }
+  p
+}
+
+f <- file.path(D, "championship_results.rds")
+comp <- setDT(readRDS(f))
+comp[, source := "competition"]
+# Same column-name mismatch as the career route's `competition`/`comp_name`
+# below: this route calls it `sex_code`, `keep` asks for `sex`, and the na_for
+# loop fabricated NA for all 4,544,586 rows -- leaving `sex` 52% populated from
+# the career route alone. Verified safe to adopt before renaming: sex_code is
+# 100% populated, uses the same M/W vocabulary, and agrees with the sex already
+# encoded in the -M/-W event_id suffix on 100.00% of the 4,192,328 rows where
+# both are known. 4,433 rows are coded X; they are left as X rather than mapped,
+# so match_event() returns NA for them instead of guessing a sex.
+if ("sex_code" %in% names(comp) && !"sex" %in% names(comp))
+  data.table::setnames(comp, "sex_code", "sex")
+n_comp_races <- uniqueN(comp$race_key)
+say("competition harvest: %s rows | %s athletes | %s competitions",
+    format(nrow(comp), big.mark = ","), format(uniqueN(comp$athlete_id), big.mark = ","),
+    format(uniqueN(comp$competition_id), big.mark = ","))
+comp <- prep_part(comp, "comp")
+invisible(gc(verbose = FALSE))
+.say_mem("after comp load+trim")
+
+f <- file.path(D, "athletics_history.rds")
+car <- setDT(readRDS(f))
+car[, source := "career"]
+# The career route calls the meet name `competition`; the competition route
+# calls it `comp_name`. `keep` below asks for `comp_name`, and the na_for loop
+# FABRICATES a column of NA for any name it does not find -- so this one
+# mismatch silently discarded 4,978,201 meet names (100% of the career sweep)
+# and left comp_name 0% populated on every row of the corpus, while
+# `competition` sat there populated and unread. Rename before the union.
+if ("competition" %in% names(car) && !"comp_name" %in% names(car))
+  data.table::setnames(car, "competition", "comp_name")
+say("career sweep:        %s rows | %s athletes | %s..%s",
+    format(nrow(car), big.mark = ","), format(uniqueN(car$athlete_id), big.mark = ","),
+    min(car$date, na.rm = TRUE), max(car$date, na.rm = TRUE))
+car <- prep_part(car, "car")
+invisible(gc(verbose = FALSE))
+.say_mem("after car load+trim")
+
+# Drain both trimmed tables column-by-column so peak RAM stays ~max(comp+car, all)
+# instead of holding comp + car + all simultaneously during rbindlist().
+out_cols <- vector("list", length(keep))
+names(out_cols) <- keep
+for (k in keep) {
+  vc <- comp[[k]]
+  va <- car[[k]]
+  set(comp, j = k, value = NULL)
+  set(car, j = k, value = NULL)
+  if (!is.factor(vc) && !is.factor(va) &&
+      identical(class(vc), class(va)) && identical(typeof(vc), typeof(va))) {
+    out_cols[[k]] <- c(vc, va)
+  } else {
+    out_cols[[k]] <- rbindlist(list(list(v = vc), list(v = va)), use.names = TRUE, fill = TRUE)[[1L]]
+  }
+  rm(vc, va)
+}
+rm(comp, car)
+all <- setDT(out_cols)
+rm(out_cols)
+invisible(gc(verbose = FALSE))
+.say_mem("after bind")
 say("\ncombined: %s rows", format(nrow(all), big.mark = ","))
 
 # COVERAGE, NOT PRESENCE. comp_name was present, correctly typed and 0%
@@ -123,6 +195,7 @@ for (n in names(sort(.fill))) say("  %-16s %5.1f%%", n, 100 * .fill[[n]])
 if (length(.dead))
   stop(sprintf("column(s) 100%% empty after the union: %s -- a source column was renamed, mistyped or dropped. Fix the mapping rather than shipping an empty column.",
                paste(.dead, collapse = ", ")))
+rm(.fill, .dead)
 
 # ---- one row per performance -----------------------------------------------
 # Match on WHAT HAPPENED -- athlete, date, event, mark, place -- because the same
@@ -145,6 +218,7 @@ say("zero-padded athlete ids: stripping %s row%s (%s id%s)",
 all[.padded, athlete_id := sub("^0+(?=[0-9])", "", athlete_id, perl = TRUE)]
 if (any(grepl("^0[0-9]", all$athlete_id[!is.na(all$athlete_id)])))
   stop("zero-padded athlete_id left after stripping -- check the id shapes.")
+rm(.padded)
 
 # ---- recover event_ids added to citius_events() after harvest time ----------
 # Rows harvested before an event joined citius_events() (3000m, Mile, 60m, 60mH,
@@ -159,6 +233,7 @@ say("event_id recovery: %s rows recovered (%s perf recomputed, %s sign-flipped)"
     format(.er$n_perf_recomputed, big.mark = ","),
     format(.er$n_perf_sign_flipped, big.mark = ","))
 if (nrow(.er$by_discipline)) print(head(.er$by_discipline, 15))
+rm(.er)
 
 # ---- backfill missing race_code from exact wa_careers per-result category ---
 # Never copies meet_code or meet_tier into race_code (tier-terminology.md).
@@ -181,11 +256,12 @@ if (length(.rc_na_cids) && file.exists(.wc_path)) {
       format(.rb$n_pass3_ath_disc, big.mark = ","),
       format(.rb$n_pass4_race_uniq, big.mark = ","),
       format(.rb$n_still_na, big.mark = ","))
-  rm(.wc); invisible(gc(verbose = FALSE))
+  rm(.wc, .rb); invisible(gc(verbose = FALSE))
 } else if (length(.rc_na_cids)) {
   say("race_code backfill skipped: wa_careers.parquet not found (%s competition_id(s) have NA race_code)",
       format(length(.rc_na_cids), big.mark = ","))
 }
+rm(.wc_path, .rc_na_cids)
 
 before <- nrow(all)
 all[, mark_r := round(mark, 4)]
@@ -199,12 +275,16 @@ all[, richness := (!is.na(round)) + (!is.na(place)) + (!is.na(race_code)) +
                   # the key cannot be reconstructed from the columns it loses to
                   (!is.na(race_key))]
 setorder(all, athlete_id, date, event_id, mark_r, -richness)
-all <- unique(all, by = c("athlete_id", "date", "event_id", "mark_r", "place"))
+keep_idx <- which(!duplicated(all, by = c("athlete_id", "date", "event_id", "mark_r", "place")))
+all[, c("mark_r", "richness") := NULL]
+all <- all[keep_idx]
+rm(keep_idx)
+invisible(gc(verbose = FALSE))
+.say_mem("after dedupe")
 say("deduped: %s -> %s rows (%s duplicate performance%s removed)",
     format(before, big.mark = ","), format(nrow(all), big.mark = ","),
     format(before - nrow(all), big.mark = ","),
     if (before - nrow(all) == 1) "" else "s")
-all[, c("mark_r", "richness") := NULL]
 
 # ---- recover race groupings ------------------------------------------------
 # The career route stores no race_key -- 98.8% of its rows have none -- but it
@@ -249,24 +329,27 @@ if (!any(auth)) {
            it is missing from the {.var keep} column list."))
 }
 all[, .auth_key := fifelse(auth, race_key, NA_character_)]
-# Drop `race_key` as well as the scratch column before deriving. add_race_key()
-# warns "N rows already carry a race_key; overwriting it with a derived one"
-# whenever it sees one, which is a CORRECT and valuable guard -- but here the
-# derived key goes into `.derived` and the fcase below keeps the authoritative
-# one, so the warning describes something that does not happen. It was in the
-# rebuild log for a month and on 2026-09-15 it cost a session: the warning was
-# read as evidence the 2026-08-14 merge bug was still live, and a queued task
-# to "fix the race_key overwrite" was carried for weeks against code that was
-# already correct. A guard that cries wolf in the log of a healthy build is a
-# defect in its own right.
-derived <- add_race_key(all[, !c(".auth_key", "race_key")])$race_key
+rm(auth)
+# Pass only the 4 columns add_race_key() reads (competition_id, event_id, round,
+# date) so .one_copy_dt() inside add_race_key() does not duplicate all 26 columns
+# (~2 GB extra). Also omit `race_key` so add_race_key() does not warn about
+# overwriting keys when its output only feeds `.derived` and the fcase below
+# preserves every authoritative key.
+derived <- add_race_key(all[, .(competition_id, event_id, round, date)])$race_key
 all[, .derived := derived]
+rm(derived)
+invisible(gc(verbose = FALSE))
+.say_mem("after add_race_key")
 # A row with no key of its own can only adopt one when the group it belongs to
 # holds exactly ONE authoritative race. Where the group holds several, the
 # section it belongs to is unknowable and a guess would re-create the merge.
-grp <- all[!is.na(.auth_key), .(n_sections = uniqueN(.auth_key), sole = .auth_key[1]),
-           by = .derived]
+.g <- unique(all[!is.na(.auth_key), .(.derived, .auth_key)])
+grp <- .g[, .(n_sections = .N, sole = first(.auth_key)), by = .derived]
+rm(.g)
 all[grp, on = ".derived", `:=`(.n_sections = i.n_sections, .sole = i.sole)]
+rm(grp)
+invisible(gc(verbose = FALSE))
+.say_mem("after grp join")
 # "One authoritative race in this bucket" is NOT the same as "the round had one
 # section" -- it means one section we have authority FOR. Where a round was
 # sectioned and the competition route captured only one of them (partial
@@ -277,26 +360,45 @@ all[grp, on = ".derived", `:=`(.n_sections = i.n_sections, .sole = i.sole)]
 # The cheap, exact test: a row may only join a race whose finishing position it
 # does not already occupy. Two athletes cannot both be third. A row with no place
 # cannot collide and is allowed -- it contributes to the field, not the ordering.
-.taken <- all[!is.na(.auth_key) & !is.na(place), unique(paste(.auth_key, place))]
-all[, .cand := fifelse(is.na(.auth_key) & !is.na(.n_sections) & .n_sections == 1L &
-                         !is.na(place), paste(.sole, place), NA_character_)]
-all[, .collide := !is.na(.cand) & .cand %chin% .taken]
+# Use an exact data.table key join instead of paste(.auth_key, place) so we do
+# not allocate ~5.2M new strings into R's global CHARSXP cache.
+.cand_idx <- which(is.na(all$.auth_key) & !is.na(all$.n_sections) &
+                     all$.n_sections == 1L & !is.na(all$place))
+if (length(.cand_idx)) {
+  .cand <- all[.cand_idx, .(.sole, place)]
+  .cand_keys <- unique(.cand$.sole)
+  .taken <- unique(all[!is.na(.auth_key) & !is.na(place) & (.auth_key %chin% .cand_keys),
+                       .(.sole = .auth_key, place = place)])
+  .hit <- .taken[.cand, on = c(".sole", "place"), which = TRUE, nomatch = NA_integer_]
+  .collide_idx <- .cand_idx[!is.na(.hit)]
+  rm(.cand, .cand_keys, .taken, .hit)
+} else {
+  .collide_idx <- integer(0L)
+}
+rm(.cand_idx)
+all[, .collide := FALSE]
+if (length(.collide_idx)) set(all, i = .collide_idx, j = ".collide", value = TRUE)
+n_collided <- length(.collide_idx)
+rm(.collide_idx)
 all[, race_key := fcase(
   !is.na(.auth_key),                                    .auth_key,   # keep the real one
   !is.na(.n_sections) & .n_sections == 1L & !.collide,  .sole,       # unambiguous adopt
   is.na(.n_sections),                                   .derived,    # no authority anywhere
   default = NA_character_)]                                          # cannot place it
 say("  refused adoption because the place was already taken in that race: %s rows",
-    format(all[.collide == TRUE, .N], big.mark = ","))
+    format(n_collided, big.mark = ","))
 n_unplaceable <- all[is.na(race_key) & !is.na(.n_sections), .N]
-# Count what was ADOPTED, not what was offered -- the refusals below are a
+# Count what was ADOPTED, not what was offered -- the refusals above are a
 # subset of the same condition, and reporting the gross figure would overstate
 # the join by exactly the rows the collision test just rejected.
-say("  adopted into a single known race: %s rows",
-    format(all[is.na(.auth_key) & !is.na(.n_sections) & .n_sections == 1L & !.collide, .N],
-           big.mark = ","))
+n_adopted <- all[is.na(.auth_key) & !is.na(.n_sections) & .n_sections == 1L & !.collide, .N]
+say("  adopted into a single known race: %s rows", format(n_adopted, big.mark = ","))
 say("  left unkeyed because the round was sectioned and the section is unknowable: %s rows",
     format(n_unplaceable, big.mark = ","))
+all[, c(".derived", ".n_sections", ".sole", ".collide") := NULL]
+rm(n_collided, n_adopted, n_unplaceable)
+invisible(gc(verbose = FALSE))
+.say_mem("after collision+adopt")
 # ---- REPAIR: a race where every athlete is recorded in the same position ------
 # The feed sometimes returns a whole heat with place = 1 for everyone. Ypsilanti
 # 2024-02-23, women's Mile, raceId 11 raceNumber 1: seven athletes, marks 4:58.69
@@ -320,9 +422,12 @@ say("  left unkeyed because the round was sectioned and the section is unknowabl
 #
 # Worth 74 rows today. It is here because it will keep catching them as the
 # corpus grows, not because 74 rows matter.
-.rep <- all[!is.na(.auth_key) & !is.na(place) & place > 0 & !is.na(perf),
-            .(n = .N, places = uniqueN(place), marks = uniqueN(round(perf, 9))),
-            by = race_key][n > 1 & places == 1L & marks > 1L, race_key]
+.rep_dt <- all[!is.na(.auth_key) & !is.na(place) & place > 0 & !is.na(perf),
+               .(race_key, place, perf_r = round(perf, 9))]
+.rep <- .rep_dt[, .(n = .N, pmin = min(place), pmax = max(place),
+                    mmin = min(perf_r), mmax = max(perf_r)),
+                by = race_key][n > 1L & pmin == pmax & mmin < mmax, race_key]
+rm(.rep_dt)
 if (length(.rep)) {
   # rank within the race, best performance first. perf is oriented so higher is
   # better in every family, which is why one rule serves times and distances.
@@ -332,15 +437,18 @@ if (length(.rep)) {
       format(length(.rep), big.mark = ","),
       format(all[race_key %chin% .rep, .N], big.mark = ","))
 } else say("  no races needed a finishing-position repair")
-all[, c(".auth_key", ".derived", ".n_sections", ".sole", ".cand", ".collide") := NULL]
+all[, .auth_key := NULL]
+rm(.rep)
 all[is.na(competition_id) | is.na(event_id) | is.na(date), race_key := NA_character_]
+invisible(gc(verbose = FALSE))
+.say_mem("after flat repair")
 
 # THE CHECK THAT CAUGHT THIS. One race has one winner; the sport's genuine tie
 # rate is well under 1%. A high rate here means keys are merging fields again,
 # and every variance estimate downstream is computed on those fields.
 if ("place" %in% names(all)) {
   pl <- all[!is.na(place) & place > 0 & !is.na(race_key),
-            .(n1 = sum(place == 1L)), by = race_key]
+            .(race_key, is1 = as.integer(place == 1L))][, .(n1 = sum(is1)), by = race_key]
   # With `place` absent or all-NA, `pl` is empty, mean() is NaN and `if (NaN > 5)`
   # errors with "missing value where TRUE/FALSE needed" -- a stop, but an
   # unattributable one. A corpus with no placings is itself a defect, so say which.
@@ -371,11 +479,22 @@ if ("place" %in% names(all)) {
   # Splitting by component count turns "a small average" into a named
   # population, so a regression in KEY SHAPE is visible here rather than
   # inferred later from a variance estimate that looks slightly off.
-  ks <- copy(pl)
-  ks[, parts := lengths(strsplit(race_key, "|", fixed = TRUE))]
+  # Chunk strsplit() so we never hold 880k+ split character vectors at once.
+  n_pl <- nrow(pl)
+  parts_vec <- integer(n_pl)
+  chunk_sz <- 100000L
+  for (s in seq.int(1L, n_pl, by = chunk_sz)) {
+    e <- min(s + chunk_sz - 1L, n_pl)
+    idx <- seq.int(s, e)
+    parts_vec[idx] <- lengths(strsplit(pl$race_key[idx], "|", fixed = TRUE))
+  }
+  pl[, parts := parts_vec]
+  rm(parts_vec, n_pl, chunk_sz, s, e, idx)
   say("  multi-winner rate by key shape (components in the key; 5 is complete):")
-  print(ks[, .(keys = .N, multi = sum(n1 > 1),
+  print(pl[, .(keys = .N, multi = sum(n1 > 1),
                pct = round(100 * mean(n1 > 1), 2)), by = parts][order(parts)])
+  rm(pl)
+  invisible(gc(verbose = FALSE))
 }
 # A RACE HAPPENS ON ONE DAY. A key spanning two dates is either a mis-dated
 # result or a key collision, and both are worth knowing at build time rather
@@ -393,30 +512,44 @@ if ("place" %in% names(all)) {
 # engine now forces contiguity rather than trusting it. It is here so the count
 # is visible and a REGRESSION would be obvious.
 if ("date" %in% names(all)) {
-  spanning <- all[!is.na(race_key) & !is.na(date),
-                  .(nd = uniqueN(date)), by = race_key][nd > 1L]
+  sp_stats <- all[!is.na(race_key) & !is.na(date),
+                  .(min_d = min(date), max_d = max(date)), by = race_key]
+  n_rk_unique <- all[!is.na(race_key), uniqueN(race_key)]
+  sp_keys <- sp_stats[min_d < max_d, race_key]
+  rm(sp_stats)
+  spanning <- if (length(sp_keys)) {
+    all[race_key %chin% sp_keys & !is.na(date), .(nd = uniqueN(date)), by = race_key]
+  } else {
+    data.table(race_key = character(), nd = integer())
+  }
+  rm(sp_keys)
   say("\n  race keys spanning more than one date: %s of %s (%.3f%%)",
       format(nrow(spanning), big.mark = ","),
-      format(all[!is.na(race_key), uniqueN(race_key)], big.mark = ","),
-      100 * nrow(spanning) / max(1L, all[!is.na(race_key), uniqueN(race_key)]))
+      format(n_rk_unique, big.mark = ","),
+      100 * nrow(spanning) / max(1L, n_rk_unique))
   if (nrow(spanning)) {
     ex <- utils::head(spanning[order(-nd)], 3)
     for (i in seq_len(nrow(ex)))
       say("    %s spans %d dates", ex$race_key[i], ex$nd[i])
+    rm(ex)
     if (nrow(spanning) > 20L)
       cli::cli_warn(c(
         "!" = "{nrow(spanning)} race keys span more than one date.",
         "i" = "One is a stale source date; twenty is a keying fault. Check
                before trusting any per-race quantity."))
   }
+  rm(spanning, n_rk_unique)
 }
-fld <- all[!is.na(race_key), .(k = uniqueN(athlete_id)), by = race_key]
+.say_mem("after multi+spanning")
+fld <- unique(all[!is.na(race_key), .(race_key, athlete_id)])[, .(k = .N), by = race_key]
 say("\nraces recovered: %s (was %s in the competition harvest alone)",
-    format(nrow(fld), big.mark = ","), format(uniqueN(comp$race_key), big.mark = ","))
+    format(nrow(fld), big.mark = ","), format(n_comp_races, big.mark = ","))
 say("  singleton races: %.1f%% -- these keep c_r = 0 and contribute ability only",
     100 * mean(fld$k == 1))
 say("  median field %s | races with 5+ athletes: %s",
     median(fld$k), format(sum(fld$k >= 5), big.mark = ","))
+rm(fld)
+.say_mem("after fld")
 
 # ---- provenance the variance estimators need -------------------------------
 # `has_nomark` marks the rows where an absent mark is INFORMATION rather than an
@@ -425,6 +558,7 @@ say("  median field %s | races with 5+ athletes: %s",
 all[, nomark_observable := source == "competition"]
 nm <- all[nomark_observable == TRUE, mean(is.na(mark) | !nzchar(trimws(mark_string %||% "")))]
 say("\nno-mark rate on competition rows: %.2f%% (career rows cannot see these and\n  are excluded from foul_rate by `nomark_observable`)", 100 * nm)
+rm(nm)
 
 all[, scoreable := !is.na(race_key) & !is.na(place)]
 say("scoreable rows: %s of %s", format(sum(all$scoreable), big.mark = ","),
@@ -436,6 +570,9 @@ d <- all[, .N, by = athlete_id]
 say("\nathletes: %s | events: %s | results per athlete: median %s, 90th pct %s",
     format(uniqueN(all$athlete_id), big.mark = ","), uniqueN(all$event_id),
     median(d$N), round(quantile(d$N, 0.9)))
+rm(d)
+invisible(gc(verbose = FALSE))
+.say_mem("before write")
 
 # Write atomically: every arm and backtest reads this path directly, so a
 # crash or interrupt mid-save must never leave a partial file where a full
@@ -453,7 +590,9 @@ atomic_write <- function(write_fn, target) {
          " failed; the new corpus is intact at the .tmp path, nothing was deleted")
   }
 }
-atomic_write(function(p) saveRDS(all, p), file.path(D, "athletics_corpus.rds"))
+atomic_write(function(p) saveRDS(all, p), file.path(OUT_DIR, "athletics_corpus.rds"))
+invisible(gc(verbose = FALSE))
+.say_mem("after saveRDS")
 # The parquet is written WITHOUT arrow's R metadata. write_parquet() stores the
 # data frame's R attributes in the footer (key `r`, copied again inside
 # ARROW:schema); for this corpus that was an 85 MB footer on a 335 MB file, which
@@ -464,6 +603,8 @@ write_corpus_parquet <- function(p) {
   tab <- arrow::arrow_table(all)
   tab$metadata$r <- NULL
   arrow::write_parquet(tab, p)
+  rm(tab)
+  invisible(gc(verbose = FALSE))
   # parquet ends with <footer length: 4-byte little-endian int> "PAR1".
   con <- file(p, "rb")
   on.exit(close(con), add = TRUE)
@@ -475,23 +616,36 @@ write_corpus_parquet <- function(p) {
       "!" = "athletics_corpus.parquet footer is {round(footer_mb, 1)} MB; expected KB.",
       "i" = "R metadata should have been stripped above. Check what else writes into the footer."))
 }
-atomic_write(write_corpus_parquet, file.path(D, "athletics_corpus.parquet"))
-say("\nwrote athletics_corpus.{rds,parquet}")
+atomic_write(write_corpus_parquet, file.path(OUT_DIR, "athletics_corpus.parquet"))
+.say_mem("after write_parquet")
+say("\nwrote %s/athletics_corpus.{rds,parquet}", OUT_DIR)
 
 # citius.duckdb MUST be refreshed on the same cadence as the RDS/parquet
 # above, or build_stores.R (which now sources the shipping Arrow store from
 # DuckDB, 2026-08-30) silently builds it from a stale corpus with no error
 # anywhere in the chain. This is a full rebuild every run (mode = "replace"),
 # same as the RDS/parquet writes above.
-tryCatch({
-  citius::with_citius_db_connection(function(conn) {
-    citius::store_athletics_corpus(conn, all, mode = "replace")
+if (.skip_duckdb) {
+  say("skipping citius.duckdb update (CITIUS_OUT_DIR differs from %s).", D)
+} else {
+  invisible(gc(verbose = FALSE))
+  tryCatch({
+    citius::with_citius_db_connection(function(conn) {
+      citius::store_athletics_corpus(conn, all, mode = "replace")
+    })
+    say("citius.duckdb athletics_corpus updated to match.")
+  }, error = function(e) {
+    cli::cli_warn(c(
+      "Failed to update citius.duckdb: {conditionMessage(e)}",
+      "!" = "athletics_corpus.rds is correct; DuckDB is now BEHIND it.",
+      "i" = "build_stores.R falls back to RDS when DuckDB is stale, but fix this before relying on that."
+    ))
   })
-  say("citius.duckdb athletics_corpus updated to match.")
-}, error = function(e) {
-  cli::cli_warn(c(
-    "Failed to update citius.duckdb: {conditionMessage(e)}",
-    "!" = "athletics_corpus.rds is correct; DuckDB is now BEHIND it.",
-    "i" = "build_stores.R falls back to RDS when DuckDB is stale, but fix this before relying on that."
-  ))
-})
+}
+
+elapsed_s <- proc.time()[["elapsed"]] - .t0
+peak_rss_mb <- .peak_rss_mb()
+say("build metrics: elapsed_s=%.1f | peak_rss_mb=%s | rows=%s",
+    elapsed_s,
+    if (is.finite(peak_rss_mb)) sprintf("%.1f", peak_rss_mb) else "NA",
+    format(nrow(all), big.mark = ","))
